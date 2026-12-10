@@ -1,0 +1,53 @@
+--- a/core/textpage.cpp
++++ b/core/textpage.cpp
+@@ -924,6 +924,37 @@
+     return text(area, AnyPixelTextAreaInclusionBehaviour);
+ }
+ 
++namespace {
++// Returns true if the text contains at least one Right-To-Left character
++// (e.g. Arabic). Used to detect copied text that needs its reading order restored.
++bool copiedTextContainsRtl(const QString &text)
++{
++    for (const QChar &c : text) {
++        const QChar::Direction dir = c.direction();
++        if (dir == QChar::DirR || dir == QChar::DirAL)
++            return true;
++    }
++    return false;
++}
++
++// Restore logical character order inside every Arabic/RTL line of a multi-line
++// text, without changing the order of the lines themselves.
++QString copiedTextReorderRtlLines(const QString &text)
++{
++    QStringList lines = text.split(QLatin1Char('\n'), Qt::KeepEmptyParts);
++    for (QString &line : lines) {
++        if (copiedTextContainsRtl(line)) {
++            QString reversed;
++            reversed.reserve(line.length());
++            for (int i = line.length() - 1; i >= 0; --i)
++                reversed.append(line.at(i));
++            line = reversed;
++        }
++    }
++    return lines.join(QLatin1Char('\n'));
++}
++} // namespace
++
+ QString TextPage::text(const RegularAreaRect *area, TextAreaInclusionBehaviour b) const
+ {
+     if (area && area->isNull())
+@@ -948,7 +979,11 @@
+         for (; it != itEnd; ++it)
+             ret += (*it)->text();
+     }
+-    return ret;
++
++    // Restore logical (reading) order inside every Arabic/RTL line, so that
++    // copying/pasting Arabic text is not reversed. The order of the lines is
++    // left untouched.
++    return copiedTextReorderRtlLines(ret);
+ }
+ 
+ static bool compareTinyTextEntityX(const WordWithCharacters &first, const WordWithCharacters &second)

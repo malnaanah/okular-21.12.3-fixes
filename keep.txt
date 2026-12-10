@@ -1,0 +1,12 @@
+patches/*
+build/okular_21.12.3-0ubuntu1_amd64.deb
+build/libokular5core9_21.12.3-0ubuntu1_amd64.deb
+build/Okular-21.12.3-x86_64.AppImage
+build.sh
+appimage.sh
+README.md
+Info.txt
+keep.txt
+reinstall.sh
+AGENTS.md
+.gitignore

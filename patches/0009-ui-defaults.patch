@@ -1,0 +1,108 @@
+--- a/conf/okular.kcfg
++++ b/conf/okular.kcfg
+@@ -191,13 +191,13 @@
+    <default>true</default>
+   </entry>
+   <entry key="DisplayDocumentTitle" type="Bool" >
+-   <default>true</default>
++   <default>false</default>
+  </entry>
+  <entry key="rtlReadingDirection" type="Bool" >
+   <default>false</default>
+ </entry>
+  <entry key="DisplayDocumentNameOrPath" type="Enum" >
+-   <default>Name</default>
++   <default>Path</default>
+    <choices>
+      <choice name="Name" />
+      <choice name="Path" />
+@@ -262,7 +262,7 @@
+  </group>
+  <group name="Main View" >
+   <entry key="ShowLeftPanel" type="Bool" >
+-   <default>true</default>
++   <default>false</default>
+   </entry>
+   <entry key="SplitterSizes" type="IntList" />
+   <entry key="ShowBottomBar" type="Bool" >
+@@ -311,7 +311,7 @@
+     <max>50</max>
+   </entry>
+   <entry key="ViewColumns" type="UInt" >
+-   <default>3</default>
++   <default>1</default>
+    <min>1</min>
+    <max>8</max>
+   </entry>
+@@ -348,7 +348,7 @@
+    </choices>
+   </entry>
+   <entry key="MouseMode" type="Enum" >
+-   <default>Browse</default>
++   <default>TextSelect</default>
+    <choices>
+     <choice name="Browse" />
+     <choice name="Zoom" />
+@@ -373,7 +373,7 @@
+    <default>false</default>
+   </entry>
+   <entry key="SearchFromCurrentPage" type="Bool">
+-   <default>true</default>
++   <default>false</default>
+   </entry>
+   <entry key="FindAsYouType" type="Bool">
+    <default>true</default>
+--- a/part/part.rc
++++ b/part/part.rc
+@@ -98,22 +98,34 @@
+   </Menu>
+ </MenuBar>
+ <ToolBar name="mainToolBar"><text>Main Toolbar</text>
++  <Action name="hamburger_menu"/>
+   <Action name="show_leftpanel"/>
+   <Separator/>
++  <Action name="file_save"/>
++  <Separator/>
++  <Action name="go_document_back"/>
++  <Action name="go_document_forward"/>
++  <Separator/>
++  <Action name="presentation"/>
++  <Action name="view_orientation_rotate_ccw"/>
++  <Action name="view_orientation_rotate_cw"/>
++  <Separator/>
+   <Action name="mouse_drag"/>
+   <Action name="mouse_selecttools"/>
+-  <Action name="annotation_favorites"/>
+-  <Spacer/>
+-  <Action name="page_number"/>
+-  <Spacer/>
++  <Separator/>
+   <Action name="view_zoom_out"/>
+   <Action name="zoom_to" />
+   <Action name="view_zoom_in"/>
+   <Separator/>
+-  <Action name="hamburger_menu"/>
++  <Action name="view_trim_margins"/>
++  <Action name="mouse_toggle_annotate"/>
++  <Spacer/>
++  <Action name="page_number"/>
+ </ToolBar>
+ <ActionProperties scheme="Default">
+   <Action priority="0" name="show_leftpanel"/>
++  <Action name="go_next" shortcut=""/>
++  <Action name="go_previous" shortcut=""/>
+ </ActionProperties>
+ <ToolBar name="annotationToolBar" iconText="icononly" newline="true" hidden="true"><text>Annotation Toolbar</text>
+   <Action name="annotation_highlighter"/>
+--- a/shell/shell.rc
++++ b/shell/shell.rc
+@@ -22,7 +22,7 @@
+  </MenuBar>
+  <ToolBar noMerge="1" name="mainToolBar" >
+   <text>Main Toolbar</text>
+-  <!--Action name="file_open_recent" /-->
+-  <!--Action name="file_print" /-->
++  <Action name="options_show_menubar"/>
++  <Action name="file_print"/>
+  </ToolBar>
+ </gui>

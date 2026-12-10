@@ -1,0 +1,143 @@
+--- a/part/findbar.h
++++ b/part/findbar.h
+@@ -10,6 +10,7 @@
+ #include <qwidget.h>
+ 
+ class QAction;
++class QToolButton;
+ class SearchLineWidget;
+ 
+ namespace Okular
+@@ -49,9 +50,9 @@
+ 
+ private:
+     SearchLineWidget *m_search;
+-    QAction *m_caseSensitiveAct;
+-    QAction *m_fromCurrentPageAct;
+-    QAction *m_findAsYouTypeAct;
++    QToolButton *m_caseSensitiveBtn;
++    QToolButton *m_fromCurrentPageBtn;
++    QToolButton *m_findAsYouTypeBtn;
+     bool eventFilter(QObject *target, QEvent *event) override;
+     bool m_active;
+ };
+--- a/part/findbar.cpp
++++ b/part/findbar.cpp
+@@ -51,37 +51,51 @@
+     label->setBuddy(m_search->lineEdit());
+     lay->addWidget(m_search);
+ 
+-    QPushButton *findNextBtn = new QPushButton(QIcon::fromTheme(QStringLiteral("go-down-search")), i18nc("Find and go to the next search match", "Next"), this);
++    // "Next" / "Previous" as icon-only buttons (up / down icons, without text)
++    QToolButton *findNextBtn = new QToolButton(this);
++    findNextBtn->setIcon(QIcon::fromTheme(QStringLiteral("go-down-search")));
+     findNextBtn->setToolTip(i18n("Jump to next match"));
++    findNextBtn->setAutoRaise(true);
+     lay->addWidget(findNextBtn);
+ 
+-    QPushButton *findPrevBtn = new QPushButton(QIcon::fromTheme(QStringLiteral("go-up-search")), i18nc("Find and go to the previous search match", "Previous"), this);
++    QToolButton *findPrevBtn = new QToolButton(this);
++    findPrevBtn->setIcon(QIcon::fromTheme(QStringLiteral("go-up-search")));
+     findPrevBtn->setToolTip(i18n("Jump to previous match"));
++    findPrevBtn->setAutoRaise(true);
+     lay->addWidget(findPrevBtn);
+ 
+-    QPushButton *optionsBtn = new QPushButton(this);
+-    optionsBtn->setText(i18n("Options"));
+-    optionsBtn->setToolTip(i18n("Modify search behavior"));
+-    QMenu *optionsMenu = new QMenu(optionsBtn);
+-    m_caseSensitiveAct = optionsMenu->addAction(i18n("Case sensitive"));
+-    m_caseSensitiveAct->setCheckable(true);
+-    m_fromCurrentPageAct = optionsMenu->addAction(i18n("From current page"));
+-    m_fromCurrentPageAct->setCheckable(true);
+-    m_findAsYouTypeAct = optionsMenu->addAction(i18n("Find as you type"));
+-    m_findAsYouTypeAct->setCheckable(true);
+-    optionsBtn->setMenu(optionsMenu);
+-    lay->addWidget(optionsBtn);
++    // Options as three on/off toggle buttons (icon + tooltip, no drop-down menu)
++    m_caseSensitiveBtn = new QToolButton(this);
++    m_caseSensitiveBtn->setIcon(QIcon::fromTheme(QStringLiteral("format-text-uppercase")));
++    m_caseSensitiveBtn->setToolTip(i18n("Case sensitive"));
++    m_caseSensitiveBtn->setCheckable(true);
++    m_caseSensitiveBtn->setAutoRaise(true);
++    lay->addWidget(m_caseSensitiveBtn);
++
++    m_fromCurrentPageBtn = new QToolButton(this);
++    m_fromCurrentPageBtn->setIcon(QIcon::fromTheme(QStringLiteral("view-pages-single")));
++    m_fromCurrentPageBtn->setToolTip(i18n("From current page"));
++    m_fromCurrentPageBtn->setCheckable(true);
++    m_fromCurrentPageBtn->setAutoRaise(true);
++    lay->addWidget(m_fromCurrentPageBtn);
++
++    m_findAsYouTypeBtn = new QToolButton(this);
++    m_findAsYouTypeBtn->setIcon(QIcon::fromTheme(QStringLiteral("typewriter")));
++    m_findAsYouTypeBtn->setToolTip(i18n("Find as you type"));
++    m_findAsYouTypeBtn->setCheckable(true);
++    m_findAsYouTypeBtn->setAutoRaise(true);
++    lay->addWidget(m_findAsYouTypeBtn);
+ 
+     connect(closeBtn, &QAbstractButton::clicked, this, &FindBar::closeAndStopSearch);
+     connect(findNextBtn, &QAbstractButton::clicked, this, &FindBar::findNext);
+     connect(findPrevBtn, &QAbstractButton::clicked, this, &FindBar::findPrev);
+-    connect(m_caseSensitiveAct, &QAction::toggled, this, &FindBar::caseSensitivityChanged);
+-    connect(m_fromCurrentPageAct, &QAction::toggled, this, &FindBar::fromCurrentPageChanged);
+-    connect(m_findAsYouTypeAct, &QAction::toggled, this, &FindBar::findAsYouTypeChanged);
+-
+-    m_caseSensitiveAct->setChecked(Okular::Settings::searchCaseSensitive());
+-    m_fromCurrentPageAct->setChecked(Okular::Settings::searchFromCurrentPage());
+-    m_findAsYouTypeAct->setChecked(Okular::Settings::findAsYouType());
++    connect(m_caseSensitiveBtn, &QAbstractButton::toggled, this, &FindBar::caseSensitivityChanged);
++    connect(m_fromCurrentPageBtn, &QAbstractButton::toggled, this, &FindBar::fromCurrentPageChanged);
++    connect(m_findAsYouTypeBtn, &QAbstractButton::toggled, this, &FindBar::findAsYouTypeChanged);
++
++    m_caseSensitiveBtn->setChecked(Okular::Settings::searchCaseSensitive());
++    m_fromCurrentPageBtn->setChecked(Okular::Settings::searchFromCurrentPage());
++    m_findAsYouTypeBtn->setChecked(Okular::Settings::findAsYouType());
+ 
+     hide();
+ 
+@@ -114,7 +128,7 @@
+ 
+ Qt::CaseSensitivity FindBar::caseSensitivity() const
+ {
+-    return m_caseSensitiveAct->isChecked() ? Qt::CaseSensitive : Qt::CaseInsensitive;
++    return m_caseSensitiveBtn->isChecked() ? Qt::CaseSensitive : Qt::CaseInsensitive;
+ }
+ 
+ void FindBar::focusAndSetCursor()
+@@ -154,29 +168,29 @@
+ 
+ void FindBar::caseSensitivityChanged()
+ {
+-    m_search->lineEdit()->setSearchCaseSensitivity(m_caseSensitiveAct->isChecked() ? Qt::CaseSensitive : Qt::CaseInsensitive);
++    m_search->lineEdit()->setSearchCaseSensitivity(m_caseSensitiveBtn->isChecked() ? Qt::CaseSensitive : Qt::CaseInsensitive);
+     if (!m_active)
+         return;
+-    Okular::Settings::setSearchCaseSensitive(m_caseSensitiveAct->isChecked());
++    Okular::Settings::setSearchCaseSensitive(m_caseSensitiveBtn->isChecked());
+     Okular::Settings::self()->save();
+     m_search->lineEdit()->restartSearch();
+ }
+ 
+ void FindBar::fromCurrentPageChanged()
+ {
+-    m_search->lineEdit()->setSearchFromStart(!m_fromCurrentPageAct->isChecked());
++    m_search->lineEdit()->setSearchFromStart(!m_fromCurrentPageBtn->isChecked());
+     if (!m_active)
+         return;
+-    Okular::Settings::setSearchFromCurrentPage(m_fromCurrentPageAct->isChecked());
++    Okular::Settings::setSearchFromCurrentPage(m_fromCurrentPageBtn->isChecked());
+     Okular::Settings::self()->save();
+ }
+ 
+ void FindBar::findAsYouTypeChanged()
+ {
+-    m_search->lineEdit()->setFindAsYouType(m_findAsYouTypeAct->isChecked());
++    m_search->lineEdit()->setFindAsYouType(m_findAsYouTypeBtn->isChecked());
+     if (!m_active)
+         return;
+-    Okular::Settings::setFindAsYouType(m_findAsYouTypeAct->isChecked());
++    Okular::Settings::setFindAsYouType(m_findAsYouTypeBtn->isChecked());
+     Okular::Settings::self()->save();
+ }
+ 

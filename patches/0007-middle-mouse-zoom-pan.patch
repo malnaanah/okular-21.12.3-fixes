@@ -1,0 +1,113 @@
+--- a/part/pageview.cpp
++++ b/part/pageview.cpp
+@@ -160,6 +160,7 @@
+     QPoint mouseSelectPos;
+     QPoint previousMouseMovePos;
+     int mouseMidLastY;
++    bool mouseMidPanning;
+     bool mouseSelecting;
+     QRect mouseSelectionRect;
+     QColor mouseSelectionColor;
+@@ -334,6 +335,7 @@
+     d->aViewModeMenu = nullptr;
+     d->zoomMode = PageView::ZoomFitWidth;
+     d->zoomFactor = 1.0;
++    d->mouseMidPanning = false;
+     d->mouseSelecting = false;
+     d->mouseTextSelecting = false;
+     d->mouseOnRect = false;
+@@ -2261,8 +2263,21 @@
+     if (d->items.isEmpty())
+         return;
+ 
+-    // if holding mouse mid button, perform zoom
++    // if holding mouse mid button, perform zoom or pan
+     if (e->buttons() & Qt::MidButton) {
++        if (d->mouseMidPanning) {
++            // Wrap mouse cursor
++            Qt::Edges wrapEdges;
++            wrapEdges.setFlag(Qt::TopEdge, verticalScrollBar()->value() < verticalScrollBar()->maximum());
++            wrapEdges.setFlag(Qt::BottomEdge, verticalScrollBar()->value() > verticalScrollBar()->minimum());
++            wrapEdges.setFlag(Qt::LeftEdge, horizontalScrollBar()->value() < horizontalScrollBar()->maximum());
++            wrapEdges.setFlag(Qt::RightEdge, horizontalScrollBar()->value() > horizontalScrollBar()->minimum());
++
++            d->mouseGrabOffset -= CursorWrapHelper::wrapCursor(e->pos(), wrapEdges);
++            d->scroller->handleInput(QScroller::InputMove, e->pos() + d->mouseGrabOffset, e->timestamp());
++            return;
++        }
++
+         int deltaY = d->mouseMidLastY - e->globalPos().y();
+         d->mouseMidLastY = e->globalPos().y();
+ 
+@@ -2395,11 +2410,20 @@
+         d->autoScrollTimer->stop();
+     }
+ 
+-    // if pressing mid mouse button while not doing other things, begin 'continuous zoom' mode
++    // if pressing mid mouse button while not doing other things, begin 'continuous zoom' or 'pan' mode
+     if (e->button() == Qt::MiddleButton) {
+-        d->mouseMidLastY = e->globalPos().y();
+-        setCursor(Qt::SizeVerCursor);
+-        CursorWrapHelper::startDrag();
++        if (Okular::Settings::middleMouseMode() == Okular::Settings::EnumMiddleMouseMode::MiddlePan) {
++            d->mouseMidPanning = true;
++            d->mouseGrabOffset = QPoint(0, 0);
++            setCursor(Qt::ClosedHandCursor);
++            CursorWrapHelper::startDrag();
++            d->scroller->handleInput(QScroller::InputPress, e->pos(), e->timestamp());
++        } else {
++            d->mouseMidPanning = false;
++            d->mouseMidLastY = e->globalPos().y();
++            setCursor(Qt::SizeVerCursor);
++            CursorWrapHelper::startDrag();
++        }
+         return;
+     }
+ 
+@@ -2597,8 +2621,12 @@
+ 
+     const QPoint eventPos = contentAreaPoint(e->pos());
+ 
+-    // handle mode independent mid bottom zoom
++    // handle mode independent mid bottom zoom or pan
+     if (e->button() == Qt::MiddleButton) {
++        if (d->mouseMidPanning) {
++            d->scroller->handleInput(QScroller::InputRelease, e->pos() + d->mouseGrabOffset, e->timestamp());
++            d->mouseMidPanning = false;
++        }
+         // request pixmaps since it was disabled during drag
+         slotRequestVisiblePixmaps();
+         // the cursor may now be over a link.. update it
+--- a/part/dlggeneral.cpp
++++ b/part/dlggeneral.cpp
+@@ -190,6 +190,14 @@
+     pageUpDownOverlap->setObjectName(QStringLiteral("kcfg_ScrollOverlap"));
+     layout->addRow(i18nc("@label:spinbox Config dialog, general page", "Page Up/Down overlap:"), pageUpDownOverlap);
+ 
++    // Combobox: action performed when dragging with the middle mouse button
++    QComboBox *middleMouseMode = new QComboBox(this);
++    middleMouseMode->addItem(i18nc("item:inlistbox Config dialog, general page, middle mouse button", "Zoom"));
++    middleMouseMode->addItem(i18nc("item:inlistbox Config dialog, general page, middle mouse button", "Pan the page"));
++    middleMouseMode->setToolTip(i18nc("@info:tooltip Config dialog, general page", "Defines whether dragging with the middle mouse button zooms or pans the page."));
++    middleMouseMode->setObjectName(QStringLiteral("kcfg_MiddleMouseMode"));
++    layout->addRow(i18nc("@label:listbox Config dialog, general page, middle mouse button", "Middle mouse button:"), middleMouseMode);
++
+     // Combobox: prefer file name or full path in titlebar
+     QComboBox *defaultZoom = new QComboBox(this);
+     defaultZoom->addItem(i18nc("item:inlistbox Config dialog, general page, default zoom", "100%"));
+--- a/conf/okular.kcfg
++++ b/conf/okular.kcfg
+@@ -305,6 +305,13 @@
+   <entry key="ShowScrollBars" type="Bool" >
+    <default>true</default>
+   </entry>
++  <entry key="MiddleMouseMode" type="Enum" >
++   <default>MiddleZoom</default>
++   <choices>
++    <choice name="MiddleZoom" />
++    <choice name="MiddlePan" />
++   </choices>
++  </entry>
+   <entry key="ScrollOverlap" type="UInt" >
+    <default>0</default>
+     <min>0</min>

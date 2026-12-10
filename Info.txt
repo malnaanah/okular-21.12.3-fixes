@@ -1,0 +1,208 @@
+Okular 21.12.3 with fixes - list of the applied patches
+=====================================================
+
+Each patch is a unified diff (git style, `--- a/` / `+++ b/`), numbered
+0001 … 0009. build.sh applies every `patches/*.patch` file in lexical
+order, so each patch builds on top of the previous ones. A patch can be
+reverted independently with `patch -p1 -R < patches/<name>.patch`.
+
+---------------------------------------------------------------------------
+Patch 0001 - about-fixes
+---------------------------------------------------------------------------
+File: aboutdata.h
+
+The version string advertised by the "About" dialog is extended with the
+suffix " With fixes", so that it is obvious the running binary was built
+from the patched sources and not from the pristine okular 21.12.3 release.
+
+---------------------------------------------------------------------------
+Patch 0002 - arabic-search
+---------------------------------------------------------------------------
+File: core/textpage.cpp
+
+When searching, Arabic/RTL text is stored in visual (reversed) order,
+while the user types the query in logical order. The search query is
+therefore reversed before it is matched, so that searches for Arabic
+text find the correct locations.
+
+---------------------------------------------------------------------------
+Patch 0003 - arabic-copy-paste
+---------------------------------------------------------------------------
+File: core/textpage.cpp
+
+When text is copied, the logical reading order inside every Arabic/RTL
+line is restored (each line is reversed back), so that the pasted text
+keeps the order in which the user typed it. The order of the lines
+themselves is not changed.
+
+---------------------------------------------------------------------------
+Patch 0004 - search-bar
+---------------------------------------------------------------------------
+Files: part/findbar.h, part/findbar.cpp
+
+The FindBar user interface is modernized: the "Next" / "Previous" and
+the options are icon-only QToolButtons with tooltips instead of
+push-buttons with text or a drop-down menu. "Case sensitive",
+"From current page" and "Find as you type" are now toggle buttons.
+The member variables and all the connect() calls were updated
+accordingly (m_caseSensitiveAct/m_fromCurrentPageAct/... became
+m_caseSensitiveBtn/m_fromCurrentPageBtn/..., QAction* became QToolButton*).
+
+---------------------------------------------------------------------------
+Patch 0005 - pageview-context-menu
+---------------------------------------------------------------------------
+Files: part/pageview.h, part/pageview.cpp
+
+The current text selection on a page is highlighted with a colored
+overlay, so that it is easier to spot while browsing. Six markup options
+can be chosen from the context menu of an existing selection; they are
+applied as text markup annotations to the selected text:
+
+* "Highlight (Yellow)", "Highlight (Green)" and "Highlight (Orange)"
+  highlight the text with the given background color,
+* "Underline (Red)", "Squiggle (Red)" and "Strike Out (Red)" underline,
+  squiggle or strike out the text in red.
+
+The markup types and colors are the same ones the built-in annotation
+tools of the toolbar use (red for underline, squiggle and strike out).
+
+Enhancement: when a right click is made using the Select text tool
+(CTRL+4) on an area where there is no text selection and no annotation,
+the context menu now also offers the Browse mode tool and the annotation
+tools, activated as if their keyboard shortcut was pressed: Browse
+(CTRL+1), Freehand Line (ALT+8), Arrow (ALT+9), Straight Line, Rectangle
+(ALT+0), Ellipse, Typewriter (ALT+5), Inline Note (ALT+6) and Popup Note
+(ALT+7). Selecting one switches the annotator/mouse mode so the user can
+immediately start drawing the annotation or browsing.
+
+The tools of that menu are the very same actions that are used by the
+annotation toolbar, and they are activated by triggering those actions.
+Therefore picking a tool from the context menu behaves exactly like
+pressing its keyboard shortcut: the tool icon in the annotation toolbar
+gets highlighted, the annotation toolbar becomes visible and the tool is
+selected with its configured properties (color, width, font, ...). The
+same holds for the "Browse" and "Text Selection" entries, which activate
+the mouse mode actions of the toolbar. Tools that are currently disabled
+(annotating is not allowed for the document, ...) are not offered at all,
+just like their shortcut does nothing in that case.
+
+Also included here: when a right click is made on annotated text using the
+Select text tool, the context menu shows the same annotation actions as
+the Browse tool: "Open Pop-up Note", "Delete" and "Properties", with the
+same icons ("comment", "list-remove" and "configure"). This works for every
+kind of annotation and reuses Okular's existing AnnotationPopup class in
+MultiAnnotationMode, exactly as the Browse tool does.
+
+Finally, when a right click is made using the Browse tool (CTRL+1) on an
+area where there is no text selection and no annotation, the same menu
+appears but shows the Text Selection tool (CTRL+4) instead of the Browse
+tool, together with the annotation tools. This makes switching between the
+Text selection and Browse tools as easy as a right click.
+
+---------------------------------------------------------------------------
+Patch 0006 - clear-search-query
+---------------------------------------------------------------------------
+File: part/findbar.cpp
+
+When the FindBar is closed, the text typed into its search line edit is
+cleared, so that a previous search query is not kept when the bar gets
+hidden (with the close button) and later re-opened. This happens both
+when the bar is closed via the close button and when it is closed with
+the ESC key (FindBar::closeAndStopSearch() and FindBar::maybeHide()).
+
+---------------------------------------------------------------------------
+Patch 0007 - middle-mouse-zoom-pan
+---------------------------------------------------------------------------
+Files: conf/okular.kcfg, part/dlggeneral.cpp, part/pageview.cpp
+
+A new "Middle mouse button:" option is added to Configure Okular >
+General, in the View options section. It lets the user choose what
+dragging with the middle mouse button does:
+
+* "Zoom" (the default, preserving the previous behaviour): a vertical
+  middle-button drag performs continuous zooming,
+* "Pan the page": a middle-button drag scrolls the page, exactly like the
+  left-button drag of the Browse tool (including smooth scrolling and
+  cursor wrapping at the viewport edges).
+
+The selection is stored in the new PageView/MiddleMouseMode configuration
+key.
+
+---------------------------------------------------------------------------
+Patch 0008 - long-right-click-zoom-pan
+---------------------------------------------------------------------------
+Files: conf/okular.kcfg, part/dlggeneral.cpp, part/pageview.h,
+       part/pageview.cpp
+
+A new "Long right click:" option is added to Configure Okular > General,
+in the View options section, next to the "Middle mouse button:" option:
+
+* "Disabled" (the default): holding the right mouse button does not start
+  any zoom/pan mode, so the previous behaviour is preserved,
+* "Zoom": holding the right mouse button down for a moment starts
+  continuous zooming; dragging vertically zooms in and out,
+* "Pan the page": holding the right mouse button down for a moment starts
+  panning; dragging scrolls the page like the Browse tool.
+
+A normal short right click is not affected: the zoom/pan mode starts only
+when the right button is still held down after QApplication's drag start
+time. If the button is released before that, the normal context menu (or
+the normal right-button action of the current mouse mode) is performed as
+before. A right-drag that starts a text selection also cancels the long
+right click detection. While the long right click zoom/pan is active, the
+context menu is not shown on release.
+
+The selection is stored in the new PageView/LongRightClickMode
+configuration key.
+
+---------------------------------------------------------------------------
+Patch 0009 - ui-defaults
+---------------------------------------------------------------------------
+Files: conf/okular.kcfg, part/part.rc, shell/shell.rc
+
+Makes the default user interface of a fresh installation match the local
+Okular settings of the author (the state of ~/.config/okularpartrc,
+~/.config/okularrc and ~/.local/share/kxmlgui5/okular/):
+
+* The main toolbar contains the same actions in the same order as the
+  local toolbar: the hamburger menu, Show Sidebar, Save, Back/Forward,
+  Presentation, Rotate Left/Right, Browse, Text Selection, Zoom Out/In,
+  Trim Margins, Annotate, and the page number. The annotation toolbar and
+  the quick annotation toolbar stay hidden, exactly as in the local
+  layout. "Go to Next Page" and "Go to Previous Page" no longer carry
+  keyboard shortcuts.
+* The shell toolbar starts with the "Show Menubar" toggle and the Print
+  action, matching the local shell toolbar.
+* The left sidebar (navigation panel) is hidden by default.
+* Pages are shown in one column instead of three.
+* The Text Selection tool is the default mouse mode.
+* The title bar shows the full document path instead of the document
+  title.
+* Search starts from the whole document instead of the current page.
+
+All of these are only defaults: a user can still change them at runtime
+(they are stored in the usual Okular configuration files), and an
+existing configuration is not modified.
+
+---------------------------------------------------------------------------
+Patch history / build output
+---------------------------------------------------------------------------
+
+After the patches are applied, build.sh builds the binary packages; the
+generated packages keep the same names and versions as the original
+Kubuntu 22.04 packages (okular 4:21.12.3-0ubuntu1).
+
+The okular 21.12.3 sources are not kept in this folder: build.sh downloads
+them from the Ubuntu archive (apt-get source okular) when they are missing
+and unpacks them into okular-21.12.3/. "./build.sh --clean" removes them
+again, together with the build tree, so that the folder stays small.
+
+All build artifacts (*.deb, *.ddeb, *.buildinfo, *.changes) are placed in
+the build/ subdirectory. Use reinstall.sh to install the okular and
+libokular5core9 packages from build/.
+
+The same patched build can be packed into a self-contained AppImage with
+./appimage.sh. It unpacks the two .deb packages from build/, bundles the
+required Qt5/KF5 libraries and plugins, and writes
+build/Okular-21.12.3-x86_64.AppImage. ./appimage.sh --clean removes the
+temporary AppDir and the downloaded appimagetool.

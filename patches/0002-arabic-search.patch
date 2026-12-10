@@ -1,0 +1,54 @@
+--- a/core/textpage.cpp
++++ b/core/textpage.cpp
+@@ -601,11 +601,38 @@
+     return ret;
+ }
+ 
++namespace {
++// Returns true if the text contains at least one Right-To-Left character
++// (e.g. Arabic). Okular stores text in visual (positional) order, so Arabic
++// text ends up reversed compared to the logical order in which the user types it.
++bool pageTextContainsRtl(const QString &text)
++{
++    for (const QChar &c : text) {
++        const QChar::Direction dir = c.direction();
++        if (dir == QChar::DirR || dir == QChar::DirAL)
++            return true;
++    }
++    return false;
++}
++} // namespace
++
+ RegularAreaRect *TextPage::findText(int searchID, const QString &query, SearchDirection direct, Qt::CaseSensitivity caseSensitivity, const RegularAreaRect *area)
+ {
++    // Arabic/RTL text is stored in visual (reversed) order in the text page,
++    // while the user types it in logical order. Reverse the query so that it
++    // matches the stored text.
++    QString searchQuery = query;
++    if (pageTextContainsRtl(searchQuery)) {
++        QString reversed;
++        reversed.reserve(searchQuery.length());
++        for (int i = searchQuery.length() - 1; i >= 0; --i)
++            reversed.append(searchQuery.at(i));
++        searchQuery = reversed;
++    }
++
+     SearchDirection dir = direct;
+     // invalid search request
+-    if (d->m_words.isEmpty() || query.isEmpty() || (area && area->isNull()))
++    if (d->m_words.isEmpty() || searchQuery.isEmpty() || (area && area->isNull()))
+         return nullptr;
+     TextList::ConstIterator start;
+     int start_offset = 0;
+@@ -647,9 +674,9 @@
+     RegularAreaRect *ret = nullptr;
+     const TextComparisonFunction cmpFn = caseSensitivity == Qt::CaseSensitive ? CaseSensitiveCmpFn : CaseInsensitiveCmpFn;
+     if (forward) {
+-        ret = d->findTextInternalForward(searchID, query, cmpFn, start, start_offset, end);
++        ret = d->findTextInternalForward(searchID, searchQuery, cmpFn, start, start_offset, end);
+     } else {
+-        ret = d->findTextInternalBackward(searchID, query, cmpFn, start, start_offset, end);
++        ret = d->findTextInternalBackward(searchID, searchQuery, cmpFn, start, start_offset, end);
+     }
+     return ret;
+ }

@@ -1,0 +1,12 @@
+# Downloaded pristine sources and build tree
+/okular-21.12.3/
+
+# Build artifacts (released as GitHub release assets)
+/build/
+*.deb
+*.ddeb
+*.buildinfo
+*.changes
+
+# Personal task notes
+/Task.txt

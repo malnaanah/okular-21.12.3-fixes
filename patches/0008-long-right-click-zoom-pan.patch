@@ -1,0 +1,267 @@
+--- a/part/pageview.cpp
++++ b/part/pageview.cpp
+@@ -161,6 +161,11 @@
+     QPoint previousMouseMovePos;
+     int mouseMidLastY;
+     bool mouseMidPanning;
++    int mouseLongRightLastY;
++    bool mouseLongRightActive;
++    bool mouseLongRightPanning;
++    QPoint longRightPressPos;
++    ulong longRightPressTimestamp;
+     bool mouseSelecting;
+     QRect mouseSelectionRect;
+     QColor mouseSelectionColor;
+@@ -222,6 +227,7 @@
+ 
+     // left click depress
+     QTimer leftClickTimer;
++    QTimer longRightClickTimer;
+ 
+     // actions
+     QAction *aRotateClockwise;
+@@ -336,6 +342,8 @@
+     d->zoomMode = PageView::ZoomFitWidth;
+     d->zoomFactor = 1.0;
+     d->mouseMidPanning = false;
++    d->mouseLongRightActive = false;
++    d->mouseLongRightPanning = false;
+     d->mouseSelecting = false;
+     d->mouseTextSelecting = false;
+     d->mouseOnRect = false;
+@@ -488,6 +496,9 @@
+     d->leftClickTimer.setSingleShot(true);
+     connect(&d->leftClickTimer, &QTimer::timeout, this, &PageView::slotShowSizeAllCursor);
+ 
++    d->longRightClickTimer.setSingleShot(true);
++    connect(&d->longRightClickTimer, &QTimer::timeout, this, &PageView::slotStartLongRightClick);
++
+     // set a corner button to resize the view to the page size
+     //    QPushButton * resizeButton = new QPushButton( viewport() );
+     //    resizeButton->setPixmap( SmallIcon("crop") );
+@@ -2301,6 +2312,45 @@
+         return;
+     }
+ 
++    // if a long right click activated zoom or pan, handle it before any
++    // normal right button action (context menu, selection, ...)
++    if (d->mouseLongRightActive && (e->buttons() & Qt::RightButton)) {
++        if (d->mouseLongRightPanning) {
++            // Wrap mouse cursor
++            Qt::Edges wrapEdges;
++            wrapEdges.setFlag(Qt::TopEdge, verticalScrollBar()->value() < verticalScrollBar()->maximum());
++            wrapEdges.setFlag(Qt::BottomEdge, verticalScrollBar()->value() > verticalScrollBar()->minimum());
++            wrapEdges.setFlag(Qt::LeftEdge, horizontalScrollBar()->value() < horizontalScrollBar()->maximum());
++            wrapEdges.setFlag(Qt::RightEdge, horizontalScrollBar()->value() > horizontalScrollBar()->minimum());
++
++            d->mouseGrabOffset -= CursorWrapHelper::wrapCursor(e->pos(), wrapEdges);
++            d->scroller->handleInput(QScroller::InputMove, e->pos() + d->mouseGrabOffset, e->timestamp());
++            return;
++        }
++
++        int deltaY = d->mouseLongRightLastY - e->globalPos().y();
++        d->mouseLongRightLastY = e->globalPos().y();
++
++        const float upperZoomLimit = d->document->supportsTiles() ? 99.99 : 3.99;
++
++        // Wrap mouse cursor
++        Qt::Edges wrapEdges;
++        wrapEdges.setFlag(Qt::TopEdge, d->zoomFactor < upperZoomLimit);
++        wrapEdges.setFlag(Qt::BottomEdge, d->zoomFactor > 0.101);
++
++        deltaY += CursorWrapHelper::wrapCursor(e->globalPos(), wrapEdges).y();
++
++        // update zoom level, perform zoom and redraw
++        if (deltaY) {
++            d->zoomFactor *= (1.0 + ((double)deltaY / 500.0));
++            d->blockPixmapsRequest = true;
++            updateZoom(ZoomRefreshCurrent);
++            d->blockPixmapsRequest = false;
++            viewport()->update();
++        }
++        return;
++    }
++
+     const QPoint eventPos = contentAreaPoint(e->pos());
+ 
+     // if we're editing an annotation, dispatch event to it
+@@ -2347,6 +2397,7 @@
+             // if mouse moves 5 px away from the press point, switch to 'selection'
+             int deltaX = d->mousePressPos.x() - e->globalPos().x(), deltaY = d->mousePressPos.y() - e->globalPos().y();
+             if (deltaX > 5 || deltaX < -5 || deltaY > 5 || deltaY < -5) {
++                d->longRightClickTimer.stop();
+                 d->aPrevAction = d->aMouseNormal;
+                 d->aMouseSelect->trigger();
+                 QPoint newPos = eventPos + QPoint(deltaX, deltaY);
+@@ -2385,6 +2436,11 @@
+         // if mouse moves 5 px away from the press point and the document supports text extraction, do 'textselection'
+         if (!d->mouseTextSelecting && !d->mousePressPos.isNull() && d->document->supportsSearching() && ((eventPos - d->mouseSelectPos).manhattanLength() > 5)) {
+             d->mouseTextSelecting = true;
++            // a right button drag that starts a text selection must not also
++            // turn into a long right click zoom/pan
++            if (rightButton) {
++                d->longRightClickTimer.stop();
++            }
+         }
+         updateSelection(eventPos);
+         updateCursor();
+@@ -2396,12 +2452,19 @@
+ {
+     d->controlWheelAccumulatedDelta = 0;
+ 
++    // a new right button press starts a fresh long right click detection
++    if (e->button() == Qt::RightButton) {
++        d->longRightClickTimer.stop();
++        d->mouseLongRightActive = false;
++        d->mouseLongRightPanning = false;
++    }
++
+     // don't perform any mouse action when no document is shown
+     if (d->items.isEmpty())
+         return;
+ 
+     // if performing a selection or dyn zooming, disable mouse press
+-    if (d->mouseSelecting || (e->button() != Qt::MiddleButton && (e->buttons() & Qt::MiddleButton)))
++    if (d->mouseSelecting || d->mouseLongRightActive || (e->button() != Qt::MiddleButton && (e->buttons() & Qt::MiddleButton)))
+         return;
+ 
+     // if the page is scrolling, stop it
+@@ -2454,6 +2517,17 @@
+     // handle mode dependent mouse press actions
+     bool leftButton = e->button() == Qt::LeftButton, rightButton = e->button() == Qt::RightButton;
+ 
++    // Start the long right click detection. The actual zoom/pan only begins
++    // when the timer fires and the button is still held, so a normal short
++    // right click is completely unaffected.
++    const Okular::Settings::EnumLongRightClickMode::type longRightClickMode = static_cast<Okular::Settings::EnumLongRightClickMode::type>(Okular::Settings::longRightClickMode());
++    if (rightButton && longRightClickMode != Okular::Settings::EnumLongRightClickMode::Disabled && d->mouseMode != Okular::Settings::EnumMouseMode::Zoom
++        && d->mouseMode != Okular::Settings::EnumMouseMode::TableSelect && d->mouseMode != Okular::Settings::EnumMouseMode::Magnifier) {
++        d->longRightPressPos = e->pos();
++        d->longRightPressTimestamp = e->timestamp();
++        d->longRightClickTimer.start(QApplication::startDragTime());
++    }
++
+     //   Not sure we should erase the selection when clicking with left.
+     if (d->mouseMode != Okular::Settings::EnumMouseMode::TextSelect)
+         textSelectionClear();
+@@ -2602,10 +2676,33 @@
+     d->dragScrollTimer.stop();
+ 
+     d->leftClickTimer.stop();
++    d->longRightClickTimer.stop();
+ 
+     const bool leftButton = e->button() == Qt::LeftButton;
+     const bool rightButton = e->button() == Qt::RightButton;
+ 
++    // a long right click that activated zoom or pan ends here, without
++    // showing the normal right click context menu
++    if (rightButton && d->mouseLongRightActive) {
++        d->scroller->handleInput(QScroller::InputRelease, e->pos() + d->mouseGrabOffset, e->timestamp());
++        // do not leave a text-selecting state behind (it would keep extending
++        // the selection on later mouse moves without any button pressed)
++        if (d->mouseTextSelecting) {
++            d->mouseTextSelecting = false;
++            textSelectionClear();
++        }
++        d->mouseLongRightActive = false;
++        d->mouseLongRightPanning = false;
++        // same reset as at the end of the normal mouse release handling, so
++        // later mouse moves cannot be mistaken for a still ongoing drag
++        d->mousePressPos = QPoint();
++        slotRequestVisiblePixmaps();
++        if (!d->items.isEmpty()) {
++            updateCursor();
++        }
++        return;
++    }
++
+     if (d->mouseAnnotation->isActive() && leftButton) {
+         // Just finished to move the annotation
+         d->mouseAnnotation->routeMouseReleaseEvent();
+@@ -4937,6 +5034,40 @@
+     setCursor(Qt::SizeAllCursor);
+ }
+ 
++void PageView::slotStartLongRightClick()
++{
++    // only start if the right button is still held down
++    if (!(QApplication::mouseButtons() & Qt::RightButton)) {
++        return;
++    }
++
++    const Okular::Settings::EnumLongRightClickMode::type mode = static_cast<Okular::Settings::EnumLongRightClickMode::type>(Okular::Settings::longRightClickMode());
++    if (mode == Okular::Settings::EnumLongRightClickMode::Disabled) {
++        return;
++    }
++
++    // cancel a text selection that the right button may have started before
++    // the long click timer fired, so it does not stay selected afterwards
++    if (d->mouseTextSelecting) {
++        d->mouseTextSelecting = false;
++        textSelectionClear();
++    }
++
++    d->mouseLongRightActive = true;
++    CursorWrapHelper::startDrag();
++
++    if (mode == Okular::Settings::EnumLongRightClickMode::LongPan) {
++        d->mouseLongRightPanning = true;
++        d->mouseGrabOffset = QPoint(0, 0);
++        setCursor(Qt::ClosedHandCursor);
++        d->scroller->handleInput(QScroller::InputPress, d->longRightPressPos, d->longRightPressTimestamp);
++    } else {
++        d->mouseLongRightPanning = false;
++        d->mouseLongRightLastY = viewport()->mapToGlobal(d->longRightPressPos).y();
++        setCursor(Qt::SizeVerCursor);
++    }
++}
++
+ void PageView::slotHandleWebShortcutAction()
+ {
+     QAction *action = qobject_cast<QAction *>(sender());
+--- a/part/pageview.h
++++ b/part/pageview.h
+@@ -254,6 +254,8 @@
+     void slotShowWelcome();
+     // activated by left click timer
+     void slotShowSizeAllCursor();
++    // activated by long right click timer
++    void slotStartLongRightClick();
+ 
+     void slotHandleWebShortcutAction();
+     void slotConfigureWebShortcuts();
+--- a/part/dlggeneral.cpp
++++ b/part/dlggeneral.cpp
+@@ -198,6 +198,15 @@
+     middleMouseMode->setObjectName(QStringLiteral("kcfg_MiddleMouseMode"));
+     layout->addRow(i18nc("@label:listbox Config dialog, general page, middle mouse button", "Middle mouse button:"), middleMouseMode);
+ 
++    // Combobox: action performed when holding the right mouse button down
++    QComboBox *longRightClickMode = new QComboBox(this);
++    longRightClickMode->addItem(i18nc("item:inlistbox Config dialog, general page, long right click", "Disabled"));
++    longRightClickMode->addItem(i18nc("item:inlistbox Config dialog, general page, long right click", "Zoom"));
++    longRightClickMode->addItem(i18nc("item:inlistbox Config dialog, general page, long right click", "Pan the page"));
++    longRightClickMode->setToolTip(i18nc("@info:tooltip Config dialog, general page", "Defines whether holding the right mouse button down and dragging zooms or pans the page. A normal short right click still opens the context menu."));
++    longRightClickMode->setObjectName(QStringLiteral("kcfg_LongRightClickMode"));
++    layout->addRow(i18nc("@label:listbox Config dialog, general page, long right click", "Long right click:"), longRightClickMode);
++
+     // Combobox: prefer file name or full path in titlebar
+     QComboBox *defaultZoom = new QComboBox(this);
+     defaultZoom->addItem(i18nc("item:inlistbox Config dialog, general page, default zoom", "100%"));
+--- a/conf/okular.kcfg
++++ b/conf/okular.kcfg
+@@ -312,6 +312,14 @@
+     <choice name="MiddlePan" />
+    </choices>
+   </entry>
++  <entry key="LongRightClickMode" type="Enum" >
++   <default>Disabled</default>
++   <choices>
++    <choice name="Disabled" />
++    <choice name="LongZoom" />
++    <choice name="LongPan" />
++   </choices>
++  </entry>
+   <entry key="ScrollOverlap" type="UInt" >
+    <default>0</default>
+     <min>0</min>

@@ -1,0 +1,272 @@
+--- a/part/pageview.cpp
++++ b/part/pageview.cpp
+@@ -40,6 +40,7 @@
+ #include <QScroller>
+ #include <QScrollerProperties>
+ #include <QSet>
++#include <QStringList>
+ #include <QTimer>
+ #include <QToolTip>
+ 
+@@ -64,6 +65,7 @@
+ #include <array>
+ #include <math.h>
+ #include <stdlib.h>
++#include <utility>
+ 
+ // local includes
+ #include "annotationpopup.h"
+@@ -1121,6 +1123,93 @@
+     }
+ }
+ 
++void PageView::applyTextMarkup(const PageViewItem *item, const Okular::Page *page, Okular::HighlightAnnotation::HighlightType type, const QColor &color)
++{
++    const int pageNumber = item->pageNumber();
++    Okular::HighlightAnnotation *ha = new Okular::HighlightAnnotation();
++    ha->setHighlightType(type);
++    ha->style().setColor(color);
++
++    const Okular::RegularAreaRect *textSel = page->textSelection();
++    Okular::NormalizedRect boundingRect;
++    bool first = true;
++    for (const Okular::NormalizedRect &r : qAsConst(*textSel)) {
++        Okular::HighlightAnnotation::Quad q;
++        q.setCapStart(false);
++        q.setCapEnd(false);
++        q.setFeather(1.0);
++        q.setPoint(Okular::NormalizedPoint(r.left, r.bottom), 0);
++        q.setPoint(Okular::NormalizedPoint(r.right, r.bottom), 1);
++        q.setPoint(Okular::NormalizedPoint(r.right, r.top), 2);
++        q.setPoint(Okular::NormalizedPoint(r.left, r.top), 3);
++        ha->highlightQuads().append(q);
++        if (first) {
++            boundingRect = r;
++            first = false;
++        } else {
++            boundingRect = boundingRect | r;
++        }
++    }
++    ha->setBoundingRectangle(boundingRect);
++    d->document->addPageAnnotation(pageNumber, ha);
++}
++
++void PageView::addAnnotationToolsToMenu(QMenu *menu)
++{
++    // The tools are represented by the very same actions that are used by the
++    // annotation toolbar. Triggering such an action has exactly the same
++    // effect as pressing the keyboard shortcut of the tool: the tool icon in
++    // the annotation toolbar gets activated, the annotation toolbar is shown
++    // and the tool is selected with its default properties.
++    const auto collectTools = [this](const QStringList &actionNames) {
++        QList<QAction *> tools;
++        if (!d->actionCollection) {
++            return tools;
++        }
++        for (const QString &actionName : actionNames) {
++            QAction *toolAction = d->actionCollection->action(actionName);
++            // disabled tools cannot be selected with their shortcut either
++            if (toolAction && toolAction->isEnabled()) {
++                tools.append(toolAction);
++            }
++        }
++        return tools;
++    };
++
++    const QList<QAction *> shapeTools = collectTools(QStringList{
++        QStringLiteral("annotation_freehand_line"),
++        QStringLiteral("annotation_arrow"),
++        QStringLiteral("annotation_straight_line"),
++        QStringLiteral("annotation_rectangle"),
++        QStringLiteral("annotation_ellipse"),
++    });
++    const QList<QAction *> textTools = collectTools(QStringList{
++        QStringLiteral("annotation_typewriter"),
++        QStringLiteral("annotation_inline_note"),
++        QStringLiteral("annotation_popup_note"),
++    });
++
++    const auto addTools = [this, menu](const QList<QAction *> &tools) {
++        for (QAction *toolAction : tools) {
++            QAction *action = menu->addAction(toolAction->icon(), toolAction->text());
++            action->setToolTip(toolAction->toolTip());
++            connect(action, &QAction::triggered, this, [toolAction]() {
++                toolAction->trigger();
++            });
++        }
++    };
++
++    if (!shapeTools.isEmpty()) {
++        addTools(shapeTools);
++    }
++    if (!shapeTools.isEmpty() && !textTools.isEmpty()) {
++        menu->addSeparator();
++    }
++    if (!textTools.isEmpty()) {
++        addTools(textTools);
++    }
++}
++
+ void PageView::selectAll()
+ {
+     for (const PageViewItem *item : qAsConst(d->items)) {
+@@ -2598,11 +2687,25 @@
+                     menu->exec(e->globalPos());
+                     menu->deleteLater();
+                 } else {
+-                    // a link can move us to another page or even to another document, there's no point in trying to
+-                    //  process the click on the image once we have processes the click on the link
+-                    const Okular::ObjectRect *rect = pageItem->page()->objectRect(Okular::ObjectRect::Image, nX, nY, itemRect.width(), itemRect.height());
+-                    if (rect) {
+-                        // handle right click over a image
++                    // right click on an empty area (no link, no annotation) in Browse mode:
++                    // offer the Text Selection tool (and the annotation tools), activated as if
++                    // their keyboard shortcut was pressed, so switching between Browse and Text
++                    // selection is as easy as a right click
++                    QMenu modeMenu(this);
++                    modeMenu.setObjectName(QStringLiteral("PopupMenu"));
++                    if (d->aMouseTextSelect) {
++                        QAction *textSelectAct = modeMenu.addAction(d->aMouseTextSelect->icon(), i18n("Text Selection"));
++                        connect(textSelectAct, &QAction::triggered, this, [this]() {
++                            // activate the Text Selection tool exactly as if its
++                            // shortcut (CTRL+4) had been pressed
++                            d->aMouseTextSelect->trigger();
++                        });
++                    }
++                    if (d->annotator) {
++                        addAnnotationToolsToMenu(&modeMenu);
++                    }
++                    if (!modeMenu.actions().isEmpty()) {
++                        modeMenu.exec(e->globalPos());
+                     } else {
+                         // right click (if not within 5 px of the press point, the mode
+                         // had been already changed to 'Selection' instead of 'Normal')
+@@ -2949,6 +3052,12 @@
+             if (item) {
+                 QAction *httpLink = nullptr;
+                 QAction *textToClipboard = nullptr;
++                QAction *highlightYellow = nullptr;
++                QAction *highlightGreen = nullptr;
++                QAction *highlightOrange = nullptr;
++                QAction *underlineRed = nullptr;
++                QAction *squiggleRed = nullptr;
++                QAction *strikeOutRed = nullptr;
+                 QString url;
+ 
+                 QMenu *menu = createProcessLinkMenu(item, eventPos);
+@@ -2983,6 +3092,68 @@
+                             httpLink->setObjectName(QStringLiteral("GoToAction"));
+                         }
+                     }
++
++                    menu->addSeparator();
++                    highlightYellow = menu->addAction(QIcon::fromTheme(QStringLiteral("draw-highlight")), i18n("Highlight (Yellow)"));
++                    highlightGreen = menu->addAction(QIcon::fromTheme(QStringLiteral("draw-highlight")), i18n("Highlight (Green)"));
++                    highlightOrange = menu->addAction(QIcon::fromTheme(QStringLiteral("draw-highlight")), i18n("Highlight (Orange)"));
++                    menu->addSeparator();
++                    underlineRed = menu->addAction(QIcon::fromTheme(QStringLiteral("format-text-underline")), i18n("Underline (Red)"));
++                    squiggleRed = menu->addAction(QIcon::fromTheme(QStringLiteral("format-text-underline-squiggle")), i18n("Squiggle (Red)"));
++                    strikeOutRed = menu->addAction(QIcon::fromTheme(QStringLiteral("format-text-strikethrough")), i18n("Strike Out (Red)"));
++                }
++
++                // if the right-click was not over a text selection nor over an annotation,
++                // offer the annotation tools (and the Browse mode tool), activated as if their
++                // keyboard shortcut was pressed, so switching mode is as easy as a right click
++                if (!item->page()->textSelection() && !mouseClickOverLink && d->annotator) {
++                    const QRect &itemRect = item->uncroppedGeometry();
++                    const double nX = item->absToPageX(eventPos.x());
++                    const double nY = item->absToPageY(eventPos.y());
++                    const QLinkedList<const Okular::ObjectRect *> annotRects =
++                        item->page()->objectRects(Okular::ObjectRect::OAnnotation, nX, nY, itemRect.width(), itemRect.height());
++                    if (annotRects.isEmpty()) {
++                        if (!menu) {
++                            menu = new QMenu(this);
++                        }
++                        if (d->aMouseNormal) {
++                            if (!menu->actions().isEmpty()) {
++                                menu->addSeparator();
++                            }
++                            QAction *browseAct = menu->addAction(d->aMouseNormal->icon(), i18n("Browse"));
++                            connect(browseAct, &QAction::triggered, this, [this]() {
++                                // activate the Browse tool exactly as if its
++                                // shortcut (CTRL+1) had been pressed
++                                d->aMouseNormal->trigger();
++                            });
++                        }
++                        addAnnotationToolsToMenu(menu);
++                    }
++                }
++
++                // if the right-click was over an annotation, show the same
++                // annotation actions as the Browse tool: Open Pop-up Note, Delete, Properties
++                AnnotationPopup annotPopup(d->document, AnnotationPopup::MultiAnnotationMode, this);
++                const QRect &itemRect = item->uncroppedGeometry();
++                const double nX = item->absToPageX(eventPos.x());
++                const double nY = item->absToPageY(eventPos.y());
++                const QLinkedList<const Okular::ObjectRect *> annotRects =
++                    item->page()->objectRects(Okular::ObjectRect::OAnnotation, nX, nY, itemRect.width(), itemRect.height());
++                if (!annotRects.isEmpty()) {
++                    for (const Okular::ObjectRect *annotRect : annotRects) {
++                        Okular::Annotation *ann = ((Okular::AnnotationObjectRect *)annotRect)->annotation();
++                        if (ann && (ann->subType() != Okular::Annotation::AWidget)) {
++                            annotPopup.addAnnotation(ann, item->pageNumber());
++                        }
++                    }
++                    connect(&annotPopup, &AnnotationPopup::openAnnotationWindow, this, &PageView::openAnnotationWindow);
++                    if (!menu) {
++                        menu = new QMenu(this);
++                    }
++                    if (!menu->actions().isEmpty()) {
++                        menu->addSeparator();
++                    }
++                    annotPopup.addActionsToMenu(menu);
+                 }
+ 
+                 if (menu) {
+@@ -3002,6 +3173,24 @@
+                         else if (choice == httpLink) {
+                             new KRun(QUrl(url), this);
+                         }
++                        else if (choice == highlightYellow) {
++                            applyTextMarkup(item, page, Okular::HighlightAnnotation::Highlight, QColor(QStringLiteral("#ffff00")));
++                        }
++                        else if (choice == highlightGreen) {
++                            applyTextMarkup(item, page, Okular::HighlightAnnotation::Highlight, QColor(QStringLiteral("#00ff00")));
++                        }
++                        else if (choice == highlightOrange) {
++                            applyTextMarkup(item, page, Okular::HighlightAnnotation::Highlight, QColor(QStringLiteral("#ffa500")));
++                        }
++                        else if (choice == underlineRed) {
++                            applyTextMarkup(item, page, Okular::HighlightAnnotation::Underline, QColor(QStringLiteral("#ff0000")));
++                        }
++                        else if (choice == squiggleRed) {
++                            applyTextMarkup(item, page, Okular::HighlightAnnotation::Squiggly, QColor(QStringLiteral("#ff0000")));
++                        }
++                        else if (choice == strikeOutRed) {
++                            applyTextMarkup(item, page, Okular::HighlightAnnotation::StrikeOut, QColor(QStringLiteral("#ff0000")));
++                        }
+                     }
+ 
+                     menu->deleteLater();
+--- a/part/pageview.h
++++ b/part/pageview.h
+@@ -18,6 +18,7 @@
+ #ifndef _OKULAR_PAGEVIEW_H_
+ #define _OKULAR_PAGEVIEW_H_
+ 
++#include "core/annotations.h"
+ #include "core/area.h"
+ #include "core/observer.h"
+ #include "core/view.h"
+@@ -187,6 +188,11 @@
+     // update view mode (single, facing...)
+     void updateViewMode(const int nr);
+     void textSelectionClear();
++    // apply a text markup annotation (highlight, underline, squiggle, strike out)
++    // to the current text selection on a page
++    void applyTextMarkup(const PageViewItem *item, const Okular::Page *page, Okular::HighlightAnnotation::HighlightType type, const QColor &color);
++    // add the annotation tools to a menu, activated as if their keyboard shortcut was pressed
++    void addAnnotationToolsToMenu(QMenu *menu);
+     // updates cursor
+     void updateCursor(const QPoint p);
+ 

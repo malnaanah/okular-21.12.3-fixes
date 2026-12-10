@@ -1,0 +1,22 @@
+--- a/part/findbar.cpp
++++ b/part/findbar.cpp
+@@ -144,6 +144,9 @@
+         m_search->lineEdit()->stopSearch();
+         return false;
+     } else {
++        // Clear the text of the search query, so that it is not kept when the
++        // find bar gets hidden and later re-opened.
++        m_search->lineEdit()->clearText();
+         hide();
+         return true;
+     }
+@@ -199,6 +202,9 @@
+     if (m_search->lineEdit()->isSearchRunning()) {
+         m_search->lineEdit()->stopSearch();
+     }
++    // Clear the text of the search query, so that it is not kept when the
++    // find bar gets hidden and later re-opened.
++    m_search->lineEdit()->clearText();
+     emit onCloseButtonPressed();
+     close();
+ }
