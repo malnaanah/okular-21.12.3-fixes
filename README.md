@@ -38,6 +38,11 @@ keep.txt        files that are kept in the working folder
 The downloaded sources (`okular-21.12.3/`) and the build artifacts are not
 tracked by git.
 
+## Releases
+
+Prebuilt `.deb` packages and the AppImage are attached to the
+[GitHub releases](https://github.com/malnaanah/okular-21.12.3-fixes/releases).
+
 ## Requirements
 
 Ubuntu 22.04 / Kubuntu 22.04 (the packages are built against those

@@ -142,7 +142,7 @@ is_excluded_lib() {
     case "$1" in
         libc.so*|libm.so*|libmvec.so*|libdl.so*|libpthread.so*|librt.so*| \
         libresolv.so*|libutil.so*|libanl.so*|libnsl.so*|libthread_db.so*| \
-        libBrokenLocale.so*|ld-linux*|libgcc_s.so*| \
+        libBrokenLocale.so*|ld-linux*|libgcc_s.so*|libstdc++.so*| \
         libGL.so*|libGLX.so*|libGLdispatch.so*|libOpenGL.so*|libEGL.so*|libGLESv2.so*| \
         libdrm.so*|libgbm.so*| \
         libX11.so*|libXext.so*|libXau.so*|libXdmcp.so*|libXrender.so*| \
@@ -167,6 +167,9 @@ copy_libs_once() {
             [ -n "${lib}" ] || continue
             base="$(basename "${lib}")"
             is_excluded_lib "${base}" && continue
+            # Libraries shipped by the okular packages themselves stay where
+            # the packages put them (they are the patched versions).
+            [ -e "${APPDIR}/usr/lib/x86_64-linux-gnu/${base}" ] && continue
             if [ ! -e "${APPDIR}/usr/lib/${base}" ]; then
                 cp -L "${lib}" "${APPDIR}/usr/lib/${base}"
                 copied=$((copied + 1))
@@ -209,7 +212,7 @@ cat > "${APPDIR}/AppRun" <<'APPRUN'
 HERE="$(dirname "$(readlink -f "$0")")"
 
 # Use the libraries and plugins bundled inside the AppImage.
-export LD_LIBRARY_PATH="$HERE/usr/lib:$HERE/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LD_LIBRARY_PATH="$HERE/usr/lib/x86_64-linux-gnu:$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export QT_PLUGIN_PATH="$HERE/usr/lib/qt5/plugins:$HERE/usr/lib/x86_64-linux-gnu/qt5/plugins"
 export XDG_DATA_DIRS="$HERE/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 export PATH="$HERE/usr/bin:$PATH"
