@@ -28,15 +28,18 @@ in `patches/` as an independent, revertible unified diff.
 
 ```
 patches/        the patches, applied in lexical order
-build.sh        downloads the pristine sources, applies the patches, builds the .deb packages
+okular-21.12.3/ the pristine Ubuntu 22.04 source tree (included)
+build.sh        applies the patches and builds the .deb packages
 appimage.sh     packs the patched build into a self-contained AppImage
 reinstall.sh    installs the two .deb packages from build/
 Info.txt        description of every patch
 keep.txt        files that are kept in the working folder
 ```
 
-The downloaded sources (`okular-21.12.3/`) and the build artifacts are not
-tracked by git.
+The pristine sources are included in the repository. If the
+`okular-21.12.3/` directory is missing, `build.sh` downloads it from the
+Ubuntu archive instead. Build artifacts (`build/`) and the build products
+created inside the source tree are not tracked by git.
 
 ## Releases
 

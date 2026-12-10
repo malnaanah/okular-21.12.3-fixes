@@ -26,9 +26,6 @@ Therefore:
 * `build.sh` downloads the pristine sources when they are missing, applies
   every patch in lexical order (idempotent) and builds the Debian packages
   into `build/`.
-* **The sources are not kept in this folder.** After a build, run
-  `./build.sh --clean` to remove the downloaded sources and the build tree
-  (it keeps the `.deb` packages). The next build downloads them again.
 * `Info.txt` documents every patch — keep it in sync with the code.
 * `build/` is kept down to the two packages listed in `keep.txt`
   (`okular` and `libokular5core9`); remove the extra `.ddeb`/`.buildinfo`/
