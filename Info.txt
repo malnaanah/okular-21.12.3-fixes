@@ -171,6 +171,9 @@ Okular settings of the author (the state of ~/.config/okularpartrc,
   the quick annotation toolbar stay hidden, exactly as in the local
   layout. "Go to Next Page" and "Go to Previous Page" no longer carry
   keyboard shortcuts.
+* Every toolbar uses the "Icons Only" text position, so the toolbar
+  buttons never show text labels (the main toolbar, like the annotation
+  and quick annotation toolbars, is defined with iconText="icononly").
 * The shell toolbar starts with the "Show Menubar" toggle and the Print
   action, matching the local shell toolbar.
 * The left sidebar (navigation panel) is hidden by default.

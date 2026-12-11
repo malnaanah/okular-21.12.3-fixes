@@ -54,10 +54,12 @@
     <default>true</default>
 --- a/part/part.rc
 +++ b/part/part.rc
-@@ -98,22 +98,34 @@
+@@ -97,23 +97,35 @@
+     <Action name="help_about_backend" group="about_merge"/>
    </Menu>
  </MenuBar>
- <ToolBar name="mainToolBar"><text>Main Toolbar</text>
+-<ToolBar name="mainToolBar"><text>Main Toolbar</text>
++<ToolBar name="mainToolBar" iconText="icononly"><text>Main Toolbar</text>
 +  <Action name="hamburger_menu"/>
    <Action name="show_leftpanel"/>
    <Separator/>
@@ -96,9 +98,12 @@
    <Action name="annotation_highlighter"/>
 --- a/shell/shell.rc
 +++ b/shell/shell.rc
-@@ -22,7 +22,7 @@
+@@ -20,9 +20,9 @@
+    <DefineGroup append="about_merge" name="about_merge" />
+   </Menu>
   </MenuBar>
-  <ToolBar noMerge="1" name="mainToolBar" >
+- <ToolBar noMerge="1" name="mainToolBar" >
++ <ToolBar noMerge="1" name="mainToolBar" iconText="icononly" >
    <text>Main Toolbar</text>
 -  <!--Action name="file_open_recent" /-->
 -  <!--Action name="file_print" /-->
