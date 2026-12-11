@@ -5,24 +5,11 @@
 *.buildinfo
 *.changes
 
-# Build products created inside the included pristine source tree
-/okular-21.12.3/obj-*/
-/okular-21.12.3/debian/.debhelper/
-/okular-21.12.3/debian/tmp/
-/okular-21.12.3/debian/files
-/okular-21.12.3/debian/*.substvars
-/okular-21.12.3/debian/*.debhelper
-/okular-21.12.3/debian/okular/
-/okular-21.12.3/debian/okular-dev/
-/okular-21.12.3/debian/okular-extra-backends/
-/okular-21.12.3/debian/okular-mobile/
-/okular-21.12.3/debian/libokular5core9/
-/okular-21.12.3/debian/qml-module-org-kde-okular/
+# Pristine sources downloaded by build.sh (never committed)
+/okular-21.12.3/
+
 *.orig
 *.rej
 
 # Personal task notes
 /Task.txt
-
-# Quilt state from the Ubuntu source package
-/okular-21.12.3/.pc/

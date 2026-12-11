@@ -195,13 +195,12 @@ After the patches are applied, build.sh builds the binary packages; the
 generated packages keep the same names and versions as the original
 Kubuntu 22.04 packages (okular 4:21.12.3-0ubuntu1).
 
-The okular 21.12.3 sources (the Ubuntu 22.04 source package) are included
-in the repository in okular-21.12.3/. If that directory is missing,
-build.sh downloads the pristine sources from the Ubuntu archive
-(apt-get source okular) and unpacks them there. "./build.sh --clean"
-removes the downloaded sources again, together with the build tree (the
-.deb packages are kept); the sources are downloaded again on the next
-build.
+The okular 21.12.3 sources (the Ubuntu 22.04 source package) are not kept
+in the repository. build.sh downloads the pristine sources from the Ubuntu
+archive (apt-get source okular) and unpacks them in okular-21.12.3/ when
+that directory is missing. "./build.sh --clean" removes the downloaded
+sources again, together with the build tree (the .deb packages are kept);
+the sources are downloaded again on the next build.
 
 All build artifacts (*.deb, *.ddeb, *.buildinfo, *.changes) are placed in
 the build/ subdirectory. Use reinstall.sh to install the okular and
