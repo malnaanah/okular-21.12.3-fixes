@@ -215,7 +215,7 @@
 +#endif
 --- /dev/null
 +++ b/part/printdialog.cpp
-@@ -0,0 +1,512 @@
+@@ -0,0 +1,514 @@
 +/*
 +    SPDX-FileCopyrightText: 2026 Okular developers
 +
@@ -381,20 +381,22 @@
 +
 +        const QSize targetSize = pageTargetSize(layout);
 +
-+        // The page is painted at the size selected by the scale mode and
-+        // clipped to the paper sheet.
++        // The page is painted at the size selected by the scale mode. Only the
++        // printable area can actually be printed, so crop everything outside
++        // of it just like the print output does.
 +        painter.save();
 +        painter.translate(layout.pageRect.topLeft());
-+        painter.setClipRect(layout.paperRect.translated(-layout.pageRect.topLeft()));
++        painter.setClipRect(layout.printableRect.translated(-layout.pageRect.topLeft()));
 +        const int flags = PagePainter::Accessibility | PagePainter::Highlights | PagePainter::Annotations;
 +        PagePainter::paintPageOnPainter(&painter, page, this, flags, targetSize.width(), targetSize.height(), QRect(QPoint(0, 0), targetSize));
 +        painter.restore();
 +
 +        // Outline the page itself when it does not fill the whole paper, so
-+        // its extent (and the effect of the scale mode) is visible.
++        // its extent (and the effect of the scale mode) is visible. Crop the
++        // outline to the printable area as well.
 +        if (layout.pageRect != layout.paperRect) {
 +            painter.save();
-+            painter.setClipRect(layout.paperRect);
++            painter.setClipRect(layout.printableRect);
 +            painter.setPen(QColor(190, 190, 190));
 +            painter.drawRect(layout.pageRect.adjusted(0, 0, -0.5, -0.5));
 +            painter.restore();

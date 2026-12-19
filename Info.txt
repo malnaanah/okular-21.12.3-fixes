@@ -203,7 +203,9 @@ The print dialog is rearranged into two columns:
   mode: "Fit to full page" fills the whole sheet, "Fit to printable
   area" fits inside the printable margins, and "None; print original
   size" shows the page at its original physical size. Changing the
-  scale mode updates the preview immediately. Below the preview are
+  scale mode updates the preview immediately. Page content outside the
+  printable area is cropped, so the preview only shows what the printer
+  will actually print. Below the preview are
   buttons to go to the first, previous, next and last page and a
   "Page X of Y" label. The preview starts at the current page of the
   document and requests its own pixmaps from the Okular document, so
