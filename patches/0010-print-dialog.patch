@@ -215,7 +215,7 @@
 +#endif
 --- /dev/null
 +++ b/part/printdialog.cpp
-@@ -0,0 +1,514 @@
+@@ -0,0 +1,538 @@
 +/*
 +    SPDX-FileCopyrightText: 2026 Okular developers
 +
@@ -225,6 +225,7 @@
 +#include "printdialog.h"
 +
 +#include <QAbstractButton>
++#include <QCheckBox>
 +#include <QDialogButtonBox>
 +#include <QHBoxLayout>
 +#include <QIcon>
@@ -324,6 +325,18 @@
 +        update();
 +    }
 +
++    /**
++     * Shows or hides the dashed rectangle marking the printer margins.
++     */
++    void setShowPrinterMargins(bool show)
++    {
++        if (m_showPrinterMargins == show) {
++            return;
++        }
++        m_showPrinterMargins = show;
++        update();
++    }
++
 +    void notifySetup(const QVector<Okular::Page *> &pages, int setupFlags) override
 +    {
 +        Q_UNUSED(pages)
@@ -370,15 +383,6 @@
 +        painter.setPen(QColor(128, 128, 128));
 +        painter.drawRect(layout.paperRect.adjusted(0, 0, -0.5, -0.5));
 +
-+        // Show the printable area (the paper margins) as a subtle guide.
-+        if (layout.printableRect != layout.paperRect) {
-+            QPen guidePen(QColor(160, 160, 160));
-+            guidePen.setStyle(Qt::DashLine);
-+            guidePen.setWidthF(1.0);
-+            painter.setPen(guidePen);
-+            painter.drawRect(layout.printableRect.adjusted(0, 0, -0.5, -0.5));
-+        }
-+
 +        const QSize targetSize = pageTargetSize(layout);
 +
 +        // The page is painted at the size selected by the scale mode. Only the
@@ -400,6 +404,17 @@
 +            painter.setPen(QColor(190, 190, 190));
 +            painter.drawRect(layout.pageRect.adjusted(0, 0, -0.5, -0.5));
 +            painter.restore();
++        }
++
++        // Draw the printable area (the printer margins) as a prominent dashed
++        // rectangle on top of the page content, so it stays visible in every
++        // scale mode instead of being covered by the painted page.
++        if (m_showPrinterMargins && layout.printableRect != layout.paperRect) {
++            QPen guidePen(QColor(220, 30, 30));
++            guidePen.setStyle(Qt::DashLine);
++            guidePen.setWidthF(2.0);
++            painter.setPen(guidePen);
++            painter.drawRect(layout.printableRect.adjusted(1, 1, -1, -1));
 +        }
 +    }
 +
@@ -542,6 +557,7 @@
 +    QPrinter *m_printer = nullptr;
 +    QPointer<Okular::PrintOptionsWidget> m_optionsWidget;
 +    int m_page = 0;
++    bool m_showPrinterMargins = true;
 +};
 +
 +class PrintPreviewPanel : public QWidget
@@ -582,10 +598,17 @@
 +        navigationLayout->addWidget(m_lastButton);
 +        layout->addLayout(navigationLayout);
 +
++        m_showMarginsCheckBox = new QCheckBox(i18n("Show printer margins"), this);
++        m_showMarginsCheckBox->setObjectName(QStringLiteral("showPrinterMargins"));
++        m_showMarginsCheckBox->setToolTip(i18n("Draw the printer margins as a dashed rectangle in the preview"));
++        m_showMarginsCheckBox->setChecked(true);
++        layout->addWidget(m_showMarginsCheckBox);
++
 +        connect(m_firstButton, &QToolButton::clicked, this, [this] { goToPage(0); });
 +        connect(m_previousButton, &QToolButton::clicked, this, [this] { goToPage(m_area->currentPage() - 1); });
 +        connect(m_nextButton, &QToolButton::clicked, this, [this] { goToPage(m_area->currentPage() + 1); });
 +        connect(m_lastButton, &QToolButton::clicked, this, [this] { goToPage(m_area->pageCount() - 1); });
++        connect(m_showMarginsCheckBox, &QCheckBox::toggled, this, [this](bool checked) { m_area->setShowPrinterMargins(checked); });
 +
 +        updateNavigation();
 +    }
@@ -632,6 +655,7 @@
 +    QToolButton *m_previousButton = nullptr;
 +    QToolButton *m_nextButton = nullptr;
 +    QToolButton *m_lastButton = nullptr;
++    QCheckBox *m_showMarginsCheckBox = nullptr;
 +};
 +
 +PrintDialog::PrintDialog(Okular::Document *document, QPrinter *printer, QWidget *parent)

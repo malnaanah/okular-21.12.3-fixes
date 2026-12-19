@@ -21,7 +21,7 @@ change lives in `patches/` as an independent, revertible unified diff.
 | 0007 | middle-mouse-zoom-pan | New "Middle mouse button" option: zoom (default) or pan the page. |
 | 0008 | long-right-click-zoom-pan | New "Long right click" option: disabled (default), zoom or pan. A short right click still opens the context menu. |
 | 0009 | ui-defaults | Default user interface (toolbars, hidden sidebar, single-column view, text selection tool, title bar, search scope) matching the author's local settings. |
-| 0010 | print-dialog | Print dialog with a page preview and page navigation buttons on the left, all options without tabs on the right, and "Fit to full page" as the default Scale mode. |
+| 0010 | print-dialog | Print dialog with a page preview, printer margins shown on top as a prominent red dashed rectangle in all scale modes (on by default, toggleable) and page navigation buttons on the left, all options without tabs on the right, and "Fit to full page" as the default Scale mode. |
 
 `Info.txt` documents every patch in detail.
 
