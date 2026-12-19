@@ -116,14 +116,39 @@ mkdir -p "${BUILD_DIR}"
 # ---------------------------------------------------------------------------
 # 2. Apply patches (each patch independently applicable / revertible)
 # ---------------------------------------------------------------------------
+# A patch cannot always be checked on its own against the fully patched tree:
+# a later patch may add lines right next to it. Determine which patches are
+# already applied by reverting them in reverse order on a temporary copy of
+# the files they touch. This keeps the script idempotent even for such
+# overlapping patches.
+mapfile -t PATCH_FILES < <(find "${PATCH_DIR}" -maxdepth 1 -name '*.patch' -type f | sort)
+declare -A APPLIED_PATCHES=()
+if [ ${#PATCH_FILES[@]} -gt 0 ]; then
+    CHECK_DIR="$(mktemp -d)"
+    while IFS= read -r file; do
+        [ -n "${file}" ] || continue
+        if [ -f "${SOURCE_DIR}/${file}" ]; then
+            mkdir -p "${CHECK_DIR}/$(dirname "${file}")"
+            cp -p "${SOURCE_DIR}/${file}" "${CHECK_DIR}/${file}"
+        fi
+    done < <(sed -n 's|^+++ b/||p' "${PATCH_FILES[@]}" | sort -u)
+
+    for ((index = ${#PATCH_FILES[@]} - 1; index >= 0; index--)); do
+        patchfile="${PATCH_FILES[index]}"
+        if patch -p1 --reverse --dry-run --directory="${CHECK_DIR}" < "${patchfile}" >/dev/null 2>&1; then
+            patch -p1 --reverse --directory="${CHECK_DIR}" < "${patchfile}" >/dev/null 2>&1 || true
+            APPLIED_PATCHES["$(basename "${patchfile}")"]=1
+        fi
+    done
+    rm -rf "${CHECK_DIR}"
+fi
+
 apply_patch() {
     local patchfile="$1"
     local name
     name="$(basename "${patchfile}")"
 
-    # Check whether the patch is already applied by trying to reverse it in
-    # dry-run mode. If it reverses cleanly, it is already applied -> skip.
-    if patch -p1 --reverse --dry-run --directory="${SOURCE_DIR}" < "${patchfile}" >/dev/null 2>&1; then
+    if [ "${APPLIED_PATCHES[$name]:-0}" = 1 ]; then
         echo "[skip] ${name} (already applied)"
         return 0
     fi
@@ -134,8 +159,7 @@ apply_patch() {
     patch -p1 --directory="${SOURCE_DIR}" < "${patchfile}"
 }
 
-for patchfile in "${PATCH_DIR}"/*.patch; do
-    [ -e "${patchfile}" ] || continue
+for patchfile in "${PATCH_FILES[@]}"; do
     apply_patch "${patchfile}"
 done
 

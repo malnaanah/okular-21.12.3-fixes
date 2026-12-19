@@ -2,7 +2,7 @@ Okular 21.12.3 with fixes - list of the applied patches
 =====================================================
 
 Each patch is a unified diff (git style, `--- a/` / `+++ b/`), numbered
-0001 … 0009. build.sh applies every `patches/*.patch` file in lexical
+0001 … 0010. build.sh applies every `patches/*.patch` file in lexical
 order, so each patch builds on top of the previous ones. A patch can be
 reverted independently with `patch -p1 -R < patches/<name>.patch`.
 
@@ -186,6 +186,46 @@ Okular settings of the author (the state of ~/.config/okularpartrc,
 All of these are only defaults: a user can still change them at runtime
 (they are stored in the usual Okular configuration files), and an
 existing configuration is not modified.
+
+---------------------------------------------------------------------------
+Patch 0010 - print-dialog
+---------------------------------------------------------------------------
+Files: CMakeLists.txt, part/printdialog.h, part/printdialog.cpp,
+       part/part.cpp, core/printoptionswidget.h,
+       core/printoptionswidget.cpp, generators/poppler/generator_pdf.cpp
+
+The print dialog is rearranged into two columns:
+
+* On the left side there is a preview of the print, showing the current
+  document page with the same rendering as the main view (including
+  annotations). The paper sheet and the printable area (margins) are
+  drawn as well, and the page is placed according to the selected Scale
+  mode: "Fit to full page" fills the whole sheet, "Fit to printable
+  area" fits inside the printable margins, and "None; print original
+  size" shows the page at its original physical size. Changing the
+  scale mode updates the preview immediately. Below the preview are
+  buttons to go to the first, previous, next and last page and a
+  "Page X of Y" label. The preview starts at the current page of the
+  document and requests its own pixmaps from the Okular document, so
+  it updates as soon as a page has been rendered.
+* On the right side all the existing print options are shown together
+  and without tabs. The printer selection, Properties button and output
+  file are at the top, followed by the former "Copies" (print range,
+  copies, collate), "Options" (double sided printing, color mode) and
+  generator/backend options (e.g. the PDF options: print annotations,
+  force rasterization and scale mode). The "Options >>" collapse button
+  is removed, so nothing is hidden behind an extra click. All options
+  are the original widgets of the Qt print dialog, so CUPS printer
+  properties and backend options keep working unchanged.
+* "Fit to full page" is now the default Scale mode, both in the PDF
+  options page and in the default print options widget (and as fallback
+  in the PDF generator). Like selecting it manually, the default also
+  enables "Force rasterization", which the scaling mode requires in
+  this print backend.
+
+The new dialog code lives in part/printdialog.h and part/printdialog.cpp;
+Part::slotPrint() creates this PrintDialog instead of a plain
+QPrintDialog.
 
 ---------------------------------------------------------------------------
 Patch history / build output

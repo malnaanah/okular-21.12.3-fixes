@@ -1,0 +1,730 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -408,6 +408,7 @@
+     part/pageviewutils.cpp
+     part/presentationsearchbar.cpp
+     part/presentationwidget.cpp
++    part/printdialog.cpp
+     part/propertiesdialog.cpp
+     part/revisionviewer.cpp
+     part/searchlineedit.cpp
+--- a/core/printoptionswidget.h
++++ b/core/printoptionswidget.h
+@@ -22,11 +22,37 @@
+ {
+     Q_OBJECT
+ public:
++    /**
++     * Scale modes that can be presented by the print preview.
++     */
++    enum PrintScaleMode {
++        ScaleFitToPrintableArea,
++        ScaleFitToFullPage,
++        ScaleOriginalSize
++    };
++    Q_ENUM(PrintScaleMode)
++
+     explicit PrintOptionsWidget(QWidget *parent = nullptr)
+         : QWidget(parent)
+     {
+     }
+     virtual bool ignorePrintMargins() const = 0;
++
++    /**
++     * Returns the currently selected scale mode for the print preview.
++     *
++     * The default implementation derives it from ignorePrintMargins().
++     */
++    virtual PrintScaleMode printScaleMode() const
++    {
++        return ignorePrintMargins() ? ScaleFitToFullPage : ScaleFitToPrintableArea;
++    }
++
++Q_SIGNALS:
++    /**
++     * Emitted when an option that affects the print preview has changed.
++     */
++    void printOptionsChanged();
+ };
+ 
+ /**
+--- a/core/printoptionswidget.cpp
++++ b/core/printoptionswidget.cpp
+@@ -22,6 +22,8 @@
+     // value indicates whether full page is enabled (i.e. print margins ignored)
+     m_ignorePrintMargins->insertItem(0, i18n("Fit to printable area"), false);
+     m_ignorePrintMargins->insertItem(1, i18n("Fit to full page"), true);
++    m_ignorePrintMargins->setCurrentIndex(1);
++    connect(m_ignorePrintMargins, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) { Q_EMIT printOptionsChanged(); });
+     layout->addRow(i18n("Scale mode:"), m_ignorePrintMargins);
+ }
+ 
+--- a/generators/poppler/generator_pdf.cpp
++++ b/generators/poppler/generator_pdf.cpp
+@@ -110,7 +110,11 @@
+         // If the user selects a scaling mode that requires the use of the
+         // "Force rasterization" feature, enable it automatically so they don't
+         // have to 1) know this and 2) do it manually
+-        connect(m_scaleMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [=](int index) { m_forceRaster->setChecked(index != 0); });
++        connect(m_scaleMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [=](int index) {
++            m_forceRaster->setChecked(index != 0);
++            Q_EMIT printOptionsChanged();
++        });
++        m_scaleMode->setCurrentIndex(FitToPage);
+ 
+         layout->addWidget(formWidget);
+ 
+@@ -124,6 +128,19 @@
+         return scaleMode() == FitToPage;
+     }
+ 
++    Okular::PrintOptionsWidget::PrintScaleMode printScaleMode() const override
++    {
++        switch (scaleMode()) {
++        case FitToPage:
++            return Okular::PrintOptionsWidget::ScaleFitToFullPage;
++        case None:
++            return Okular::PrintOptionsWidget::ScaleOriginalSize;
++        case FitToPrintableArea:
++        default:
++            return Okular::PrintOptionsWidget::ScaleFitToPrintableArea;
++        }
++    }
++
+     bool printAnnots()
+     {
+         return m_printAnnots->isChecked();
+@@ -1274,7 +1291,7 @@
+ {
+     bool printAnnots = true;
+     bool forceRasterize = false;
+-    PDFOptionsPage::ScaleMode scaleMode = PDFOptionsPage::FitToPrintableArea;
++    PDFOptionsPage::ScaleMode scaleMode = PDFOptionsPage::FitToPage;
+ 
+     if (pdfOptionsPage) {
+         printAnnots = pdfOptionsPage->printAnnots();
+@@ -1282,6 +1299,11 @@
+         scaleMode = pdfOptionsPage->scaleMode();
+     }
+ 
++    // "Fit to full page" scales to the whole paper instead of the printable
++    // area. Apply it here too so that printing without an options widget
++    // (e.g. from the command line or print preview) uses the same default.
++    printer.setFullPage(scaleMode == PDFOptionsPage::FitToPage);
++
+ #ifdef Q_OS_WIN
+     // Windows can only print by rasterization, because that is
+     // currently the only way Okular implements printing without using UNIX-specific
+@@ -1292,11 +1314,6 @@
+     if (forceRasterize) {
+         pdfdoc->setRenderHint(Poppler::Document::HideAnnotations, !printAnnots);
+ 
+-        if (pdfOptionsPage) {
+-            // If requested, scale to full page instead of the printable area
+-            printer.setFullPage(pdfOptionsPage->ignorePrintMargins());
+-        }
+-
+         QPainter painter;
+         painter.begin(&printer);
+ 
+--- a/part/part.cpp
++++ b/part/part.cpp
+@@ -34,7 +34,6 @@
+ #include <QLayout>
+ #include <QMenu>
+ #include <QMenuBar>
+-#include <QPrintDialog>
+ #include <QPrintPreviewDialog>
+ #include <QPrinter>
+ #include <QScrollBar>
+@@ -107,6 +106,7 @@
+ #include "pageview.h"
+ #include "preferencesdialog.h"
+ #include "presentationwidget.h"
++#include "printdialog.h"
+ #include "propertiesdialog.h"
+ #include "searchwidget.h"
+ #include "settings.h"
+@@ -3322,7 +3322,7 @@
+ #else
+     QPrinter printer;
+ #endif
+-    QPrintDialog *printDialog = nullptr;
++    PrintDialog *printDialog = nullptr;
+     QWidget *printConfigWidget = nullptr;
+ 
+     // Must do certain QPrinter setup before creating QPrintDialog
+@@ -3335,13 +3335,9 @@
+         printConfigWidget = new DefaultPrintOptionsWidget();
+     }
+ 
+-    printDialog = new QPrintDialog(&printer, widget());
++    printDialog = new PrintDialog(m_document, &printer, widget());
+     printDialog->setWindowTitle(i18nc("@title:window", "Print"));
+-    QList<QWidget *> options;
+-    if (printConfigWidget) {
+-        options << printConfigWidget;
+-    }
+-    printDialog->setOptionTabs(options);
++    printDialog->setOptionsWidget(printConfigWidget);
+ 
+     if (printDialog) {
+         // Set the available Print Range
+--- /dev/null
++++ b/part/printdialog.h
+@@ -0,0 +1,40 @@
++/*
++    SPDX-FileCopyrightText: 2026 Okular developers
++
++    SPDX-License-Identifier: GPL-2.0-or-later
++*/
++
++#ifndef PRINTDIALOG_H
++#define PRINTDIALOG_H
++
++#include <QPrintDialog>
++
++namespace Okular
++{
++class Document;
++}
++
++class QPrinter;
++class QWidget;
++
++/**
++ * Print dialog with a page preview on the left and all the print options
++ * (without tabs) on the right.
++ */
++class PrintDialog : public QPrintDialog
++{
++public:
++    explicit PrintDialog(Okular::Document *document, QPrinter *printer, QWidget *parent = nullptr);
++
++    /**
++     * Adds the generator provided print options widget, then rearranges the
++     * dialog so that the preview is shown on the left and all the options are
++     * shown together on the right.
++     */
++    void setOptionsWidget(QWidget *optionsWidget);
++
++private:
++    Okular::Document *m_document;
++};
++
++#endif
+--- /dev/null
++++ b/part/printdialog.cpp
+@@ -0,0 +1,512 @@
++/*
++    SPDX-FileCopyrightText: 2026 Okular developers
++
++    SPDX-License-Identifier: GPL-2.0-or-later
++*/
++
++#include "printdialog.h"
++
++#include <QAbstractButton>
++#include <QDialogButtonBox>
++#include <QHBoxLayout>
++#include <QIcon>
++#include <QLabel>
++#include <QLinkedList>
++#include <QPainter>
++#include <QPointer>
++#include <QPrinter>
++#include <QResizeEvent>
++#include <QShowEvent>
++#include <QStyle>
++#include <QTabWidget>
++#include <QTimer>
++#include <QToolButton>
++#include <QVBoxLayout>
++#include <QtMath>
++
++#include <KLocalizedString>
++
++#include "core/document.h"
++#include "core/generator.h"
++#include "core/observer.h"
++#include "core/page.h"
++#include "core/printoptionswidget.h"
++#include "core/utils.h"
++#include "pagepainter.h"
++#include "priorities.h"
++
++// The preview area renders the Okular page directly with PagePainter and is a
++// DocumentObserver so it gets notified when the pixmap has been generated.
++class PrintPreviewArea : public QWidget, public Okular::DocumentObserver
++{
++public:
++    explicit PrintPreviewArea(Okular::Document *document, QPrinter *printer, Okular::PrintOptionsWidget *optionsWidget, QWidget *parent = nullptr)
++        : QWidget(parent)
++        , m_document(document)
++        , m_printer(printer)
++        , m_optionsWidget(optionsWidget)
++    {
++        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
++        setMinimumSize(260, 340);
++
++        if (m_document) {
++            const int pages = m_document->pages();
++            if (pages > 0) {
++                m_page = qBound(0, int(m_document->currentPage()), pages - 1);
++            }
++            m_document->addObserver(this);
++        }
++    }
++
++    ~PrintPreviewArea() override
++    {
++        if (m_document) {
++            m_document->removeObserver(this);
++        }
++    }
++
++    int currentPage() const
++    {
++        return m_page;
++    }
++
++    int pageCount() const
++    {
++        return m_document ? int(m_document->pages()) : 0;
++    }
++
++    void setCurrentPage(int page)
++    {
++        if (!m_document) {
++            return;
++        }
++
++        const int pages = m_document->pages();
++        if (pages <= 0) {
++            return;
++        }
++
++        const int newPage = qBound(0, page, pages - 1);
++        if (newPage == m_page) {
++            return;
++        }
++
++        m_page = newPage;
++        requestPixmap();
++        update();
++    }
++
++    /**
++     * Re-renders the preview after a print option (e.g. the scale mode)
++     * changed.
++     */
++    void refresh()
++    {
++        requestPixmap();
++        update();
++    }
++
++    void notifySetup(const QVector<Okular::Page *> &pages, int setupFlags) override
++    {
++        Q_UNUSED(pages)
++        Q_UNUSED(setupFlags)
++        update();
++    }
++
++    void notifyPageChanged(int page, int flags) override
++    {
++        if (page == m_page && (flags & Okular::DocumentObserver::Pixmap)) {
++            update();
++        }
++    }
++
++    void notifyContentsCleared(int flags) override
++    {
++        Q_UNUSED(flags)
++        // Re-request the pixmap once all observers have been notified.
++        QTimer::singleShot(0, this, [this] {
++            requestPixmap();
++            update();
++        });
++    }
++
++protected:
++    void paintEvent(QPaintEvent *event) override
++    {
++        Q_UNUSED(event)
++
++        QPainter painter(this);
++        if (!m_document) {
++            return;
++        }
++
++        const Okular::Page *page = m_document->page(m_page);
++        const PreviewLayout layout = computeLayout(page);
++        if (!page || layout.paperRect.isEmpty() || layout.pageRect.isEmpty()) {
++            return;
++        }
++
++        // Draw the paper sheet with a subtle shadow and border.
++        painter.fillRect(layout.paperRect.translated(3, 3), QColor(0, 0, 0, 50));
++        painter.fillRect(layout.paperRect, Qt::white);
++        painter.setPen(QColor(128, 128, 128));
++        painter.drawRect(layout.paperRect.adjusted(0, 0, -0.5, -0.5));
++
++        // Show the printable area (the paper margins) as a subtle guide.
++        if (layout.printableRect != layout.paperRect) {
++            QPen guidePen(QColor(160, 160, 160));
++            guidePen.setStyle(Qt::DashLine);
++            guidePen.setWidthF(1.0);
++            painter.setPen(guidePen);
++            painter.drawRect(layout.printableRect.adjusted(0, 0, -0.5, -0.5));
++        }
++
++        const QSize targetSize = pageTargetSize(layout);
++
++        // The page is painted at the size selected by the scale mode and
++        // clipped to the paper sheet.
++        painter.save();
++        painter.translate(layout.pageRect.topLeft());
++        painter.setClipRect(layout.paperRect.translated(-layout.pageRect.topLeft()));
++        const int flags = PagePainter::Accessibility | PagePainter::Highlights | PagePainter::Annotations;
++        PagePainter::paintPageOnPainter(&painter, page, this, flags, targetSize.width(), targetSize.height(), QRect(QPoint(0, 0), targetSize));
++        painter.restore();
++
++        // Outline the page itself when it does not fill the whole paper, so
++        // its extent (and the effect of the scale mode) is visible.
++        if (layout.pageRect != layout.paperRect) {
++            painter.save();
++            painter.setClipRect(layout.paperRect);
++            painter.setPen(QColor(190, 190, 190));
++            painter.drawRect(layout.pageRect.adjusted(0, 0, -0.5, -0.5));
++            painter.restore();
++        }
++    }
++
++    void resizeEvent(QResizeEvent *event) override
++    {
++        QWidget::resizeEvent(event);
++        requestPixmap();
++    }
++
++    void showEvent(QShowEvent *event) override
++    {
++        QWidget::showEvent(event);
++        requestPixmap();
++    }
++
++private:
++    struct PreviewLayout {
++        QRectF paperRect;
++        QRectF printableRect;
++        QRectF pageRect;
++    };
++
++    static QRectF fitRect(const QSizeF &source, const QRectF &container)
++    {
++        if (source.width() <= 0 || source.height() <= 0 || container.width() <= 0 || container.height() <= 0) {
++            return QRectF();
++        }
++
++        const qreal factor = qMin(container.width() / source.width(), container.height() / source.height());
++        const QSizeF size(source.width() * factor, source.height() * factor);
++        return QRectF(container.left() + (container.width() - size.width()) / 2.0, container.top() + (container.height() - size.height()) / 2.0, size.width(), size.height());
++    }
++
++    PreviewLayout computeLayout(const Okular::Page *page)
++    {
++        PreviewLayout layout;
++        if (!page || page->width() <= 0 || page->height() <= 0) {
++            return layout;
++        }
++
++        const QRectF available = QRectF(rect()).adjusted(12, 12, -12, -12);
++        if (available.width() <= 0 || available.height() <= 0) {
++            return layout;
++        }
++
++        QRectF paperRectPt;
++        QRectF printableRectPt;
++        if (m_printer) {
++            paperRectPt = m_printer->paperRect(QPrinter::Point);
++            printableRectPt = m_printer->pageRect(QPrinter::Point);
++        }
++        if (paperRectPt.width() <= 0 || paperRectPt.height() <= 0) {
++            paperRectPt = QRectF(QPointF(0, 0), QSizeF(page->width(), page->height()));
++            printableRectPt = paperRectPt;
++        }
++        if (printableRectPt.width() <= 0 || printableRectPt.height() <= 0) {
++            printableRectPt = paperRectPt;
++        }
++
++        // Margins of the printable area relative to the paper sheet.
++        qreal left = qMax<qreal>(0.0, printableRectPt.left() - paperRectPt.left());
++        qreal top = qMax<qreal>(0.0, printableRectPt.top() - paperRectPt.top());
++        qreal right = qMax<qreal>(0.0, paperRectPt.right() - printableRectPt.right());
++        qreal bottom = qMax<qreal>(0.0, paperRectPt.bottom() - printableRectPt.bottom());
++        if (left + right >= paperRectPt.width()) {
++            left = right = 0.0;
++        }
++        if (top + bottom >= paperRectPt.height()) {
++            top = bottom = 0.0;
++        }
++
++        const qreal paperScale = qMin(available.width() / paperRectPt.width(), available.height() / paperRectPt.height());
++        const QSizeF paperSize(paperRectPt.width() * paperScale, paperRectPt.height() * paperScale);
++        const QPointF paperTopLeft(available.left() + (available.width() - paperSize.width()) / 2.0, available.top() + (available.height() - paperSize.height()) / 2.0);
++        layout.paperRect = QRectF(paperTopLeft, paperSize);
++
++        const QRectF printableRel(left, top, paperRectPt.width() - left - right, paperRectPt.height() - top - bottom);
++        layout.printableRect = QRectF(paperTopLeft.x() + printableRel.left() * paperScale, paperTopLeft.y() + printableRel.top() * paperScale, printableRel.width() * paperScale, printableRel.height() * paperScale);
++
++        const Okular::PrintOptionsWidget::PrintScaleMode scaleMode = m_optionsWidget ? m_optionsWidget->printScaleMode() : Okular::PrintOptionsWidget::ScaleFitToFullPage;
++        switch (scaleMode) {
++        case Okular::PrintOptionsWidget::ScaleFitToPrintableArea:
++            layout.pageRect = fitRect(QSizeF(page->width(), page->height()), layout.printableRect);
++            break;
++        case Okular::PrintOptionsWidget::ScaleOriginalSize: {
++            QSizeF dpi = Okular::Utils::realDpi(this);
++            if (dpi.width() <= 0 || dpi.height() <= 0) {
++                dpi = QSizeF(72, 72);
++            }
++            const QSizeF pagePoints(page->width() * 72.0 / dpi.width(), page->height() * 72.0 / dpi.height());
++            const QSizeF pageSize(pagePoints.width() * paperScale, pagePoints.height() * paperScale);
++            layout.pageRect = QRectF(layout.printableRect.topLeft(), pageSize);
++            break;
++        }
++        case Okular::PrintOptionsWidget::ScaleFitToFullPage:
++        default:
++            layout.pageRect = fitRect(QSizeF(page->width(), page->height()), layout.paperRect);
++            break;
++        }
++
++        return layout;
++    }
++
++    static QSize pageTargetSize(const PreviewLayout &layout)
++    {
++        return QSize(qMax(1, qRound(layout.pageRect.width())), qMax(1, qRound(layout.pageRect.height())));
++    }
++
++    void requestPixmap()
++    {
++        if (!m_document || !isVisible()) {
++            return;
++        }
++
++        const Okular::Page *page = m_document->page(m_page);
++        const PreviewLayout layout = computeLayout(page);
++        if (!page || layout.pageRect.isEmpty()) {
++            return;
++        }
++        const QSize targetSize = pageTargetSize(layout);
++
++        const qreal dpr = devicePixelRatioF();
++        const int deviceWidth = qMax(1, qCeil(targetSize.width() * dpr));
++        const int deviceHeight = qMax(1, qCeil(targetSize.height() * dpr));
++
++        if (page->hasPixmap(this, deviceWidth, deviceHeight)) {
++            return;
++        }
++
++        // PixmapRequest expects the size in logical pixels; it multiplies it
++        // by the device pixel ratio itself.
++        Okular::PixmapRequest *request = new Okular::PixmapRequest(this, m_page, targetSize.width(), targetSize.height(), dpr, PAGEVIEW_PRIO, Okular::PixmapRequest::Asynchronous);
++        QLinkedList<Okular::PixmapRequest *> requests;
++        requests.append(request);
++        // NoOption: do not discard the requests already made by the main page view.
++        m_document->requestPixmaps(requests, Okular::Document::NoOption);
++    }
++
++    QPointer<Okular::Document> m_document;
++    QPrinter *m_printer = nullptr;
++    QPointer<Okular::PrintOptionsWidget> m_optionsWidget;
++    int m_page = 0;
++};
++
++class PrintPreviewPanel : public QWidget
++{
++public:
++    explicit PrintPreviewPanel(Okular::Document *document, QPrinter *printer, Okular::PrintOptionsWidget *optionsWidget, QWidget *parent = nullptr)
++        : QWidget(parent)
++        , m_area(new PrintPreviewArea(document, printer, optionsWidget, this))
++    {
++        setObjectName(QStringLiteral("printPreviewPanel"));
++        setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
++
++        if (optionsWidget) {
++            connect(optionsWidget, &Okular::PrintOptionsWidget::printOptionsChanged, this, [this] { m_area->refresh(); });
++        }
++
++        QVBoxLayout *layout = new QVBoxLayout(this);
++        layout->setContentsMargins(0, 0, 0, 0);
++        layout->addWidget(m_area, 1);
++
++        QHBoxLayout *navigationLayout = new QHBoxLayout;
++        navigationLayout->setContentsMargins(0, 0, 0, 0);
++
++        m_firstButton = createButton(QStringLiteral("go-first"), QStyle::SP_MediaSkipBackward, i18n("First Page"));
++        m_previousButton = createButton(QStringLiteral("go-previous"), QStyle::SP_MediaSeekBackward, i18n("Previous Page"));
++        m_nextButton = createButton(QStringLiteral("go-next"), QStyle::SP_MediaSeekForward, i18n("Next Page"));
++        m_lastButton = createButton(QStringLiteral("go-last"), QStyle::SP_MediaSkipForward, i18n("Last Page"));
++
++        m_pageLabel = new QLabel(this);
++        m_pageLabel->setAlignment(Qt::AlignCenter);
++
++        navigationLayout->addWidget(m_firstButton);
++        navigationLayout->addWidget(m_previousButton);
++        navigationLayout->addStretch();
++        navigationLayout->addWidget(m_pageLabel);
++        navigationLayout->addStretch();
++        navigationLayout->addWidget(m_nextButton);
++        navigationLayout->addWidget(m_lastButton);
++        layout->addLayout(navigationLayout);
++
++        connect(m_firstButton, &QToolButton::clicked, this, [this] { goToPage(0); });
++        connect(m_previousButton, &QToolButton::clicked, this, [this] { goToPage(m_area->currentPage() - 1); });
++        connect(m_nextButton, &QToolButton::clicked, this, [this] { goToPage(m_area->currentPage() + 1); });
++        connect(m_lastButton, &QToolButton::clicked, this, [this] { goToPage(m_area->pageCount() - 1); });
++
++        updateNavigation();
++    }
++
++private:
++    QToolButton *createButton(const QString &iconName, QStyle::StandardPixmap fallback, const QString &toolTip)
++    {
++        QToolButton *button = new QToolButton(this);
++        QIcon icon = QIcon::fromTheme(iconName);
++        if (icon.isNull()) {
++            icon = style()->standardIcon(fallback);
++        }
++        button->setIcon(icon);
++        button->setToolTip(toolTip);
++        button->setAccessibleName(toolTip);
++        button->setToolButtonStyle(Qt::ToolButtonIconOnly);
++        return button;
++    }
++
++    void goToPage(int page)
++    {
++        m_area->setCurrentPage(page);
++        updateNavigation();
++    }
++
++    void updateNavigation()
++    {
++        const int page = m_area->currentPage();
++        const int pages = m_area->pageCount();
++        if (pages > 0) {
++            m_pageLabel->setText(i18n("Page %1 of %2", page + 1, pages));
++        } else {
++            m_pageLabel->setText(i18n("No pages"));
++        }
++        m_firstButton->setEnabled(page > 0);
++        m_previousButton->setEnabled(page > 0);
++        m_nextButton->setEnabled(page + 1 < pages);
++        m_lastButton->setEnabled(page + 1 < pages);
++    }
++
++    PrintPreviewArea *m_area;
++    QLabel *m_pageLabel = nullptr;
++    QToolButton *m_firstButton = nullptr;
++    QToolButton *m_previousButton = nullptr;
++    QToolButton *m_nextButton = nullptr;
++    QToolButton *m_lastButton = nullptr;
++};
++
++PrintDialog::PrintDialog(Okular::Document *document, QPrinter *printer, QWidget *parent)
++    : QPrintDialog(printer, parent)
++    , m_document(document)
++{
++}
++
++void PrintDialog::setOptionsWidget(QWidget *optionsWidget)
++{
++    if (optionsWidget) {
++        setOptionTabs(QList<QWidget *>() << optionsWidget);
++    }
++
++    QVBoxLayout *mainLayout = qobject_cast<QVBoxLayout *>(layout());
++    QTabWidget *tabs = findChild<QTabWidget *>(QStringLiteral("tabs"));
++
++    // Find the button box among the direct children: a printer properties
++    // dialog (created on demand by Qt) may contain another button box.
++    QDialogButtonBox *buttons = nullptr;
++    for (QObject *child : children()) {
++        buttons = qobject_cast<QDialogButtonBox *>(child);
++        if (buttons) {
++            break;
++        }
++    }
++    if (!mainLayout || !tabs || !buttons) {
++        return;
++    }
++
++    QWidget *bottom = tabs->parentWidget();
++    QWidget *top = nullptr;
++    for (int i = 0; i < mainLayout->count(); ++i) {
++        QWidget *widget = mainLayout->itemAt(i)->widget();
++        if (widget && widget != bottom && widget != buttons) {
++            top = widget;
++            break;
++        }
++    }
++
++    if (!bottom || !top) {
++        return;
++    }
++
++    // Replace the tab widget with a plain vertical layout containing all the
++    // pages, so that every option is visible at the same time.
++    QWidget *pagesContainer = new QWidget(bottom);
++    QVBoxLayout *pagesLayout = new QVBoxLayout(pagesContainer);
++    pagesLayout->setContentsMargins(0, 0, 0, 0);
++    pagesLayout->setSpacing(6);
++
++    while (tabs->count() > 0) {
++        QWidget *page = tabs->widget(0);
++        tabs->removeTab(0);
++        page->setParent(pagesContainer);
++        page->setVisible(true);
++        pagesLayout->addWidget(page);
++    }
++    tabs->hide();
++
++    if (bottom->layout()) {
++        bottom->layout()->removeWidget(tabs);
++        bottom->layout()->addWidget(pagesContainer);
++    }
++
++    // Remove the "Options >>" button: the options are always visible now.
++    for (QAbstractButton *button : buttons->buttons()) {
++        if (buttons->buttonRole(button) == QDialogButtonBox::ResetRole) {
++            button->hide();
++        }
++    }
++    bottom->setVisible(true);
++
++    mainLayout->removeWidget(top);
++    mainLayout->removeWidget(bottom);
++    mainLayout->removeWidget(buttons);
++
++    Okular::PrintOptionsWidget *printOptions = qobject_cast<Okular::PrintOptionsWidget *>(optionsWidget);
++    PrintPreviewPanel *preview = new PrintPreviewPanel(m_document, printer(), printOptions, this);
++    preview->setMinimumWidth(360);
++
++    QVBoxLayout *optionsLayout = new QVBoxLayout;
++    optionsLayout->setContentsMargins(0, 0, 0, 0);
++    optionsLayout->setSpacing(6);
++    optionsLayout->addWidget(top);
++    optionsLayout->addWidget(bottom);
++    optionsLayout->addStretch(1);
++
++    QHBoxLayout *contentLayout = new QHBoxLayout;
++    contentLayout->setContentsMargins(0, 0, 0, 0);
++    contentLayout->setSpacing(12);
++    contentLayout->addWidget(preview, 1);
++    contentLayout->addLayout(optionsLayout, 1);
++
++    // Keep the dialog's standard button box at the bottom, below both columns.
++    mainLayout->addLayout(contentLayout, 1);
++    mainLayout->addWidget(buttons);
++}
