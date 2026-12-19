@@ -4,9 +4,9 @@ Patches and build scripts for a locally improved build of
 [Okular](https://okular.kde.org/) 21.12.3, the document viewer shipped with
 Kubuntu 22.04 (Jammy).
 
-The patches are kept separately from the source code: the pristine sources
-are downloaded from the Ubuntu archive at build time and every change lives
-in `patches/` as an independent, revertible unified diff.
+The patches are kept separately from the original source code: the
+pristine Ubuntu 22.04 sources are included in `okular-21.12.3/`, and every
+change lives in `patches/` as an independent, revertible unified diff.
 
 ## Fixes and features
 
@@ -29,17 +29,18 @@ in `patches/` as an independent, revertible unified diff.
 
 ```
 patches/        the patches, applied in lexical order
-build.sh        downloads the sources, applies the patches and builds the .deb packages
+okular-21.12.3/ the pristine Ubuntu 22.04 source tree (included)
+build.sh        applies the patches and builds the .deb packages
 appimage.sh     packs the patched build into a self-contained AppImage
 reinstall.sh    installs the two .deb packages from build/
 Info.txt        description of every patch
 keep.txt        files that are kept in the working folder
 ```
 
-The pristine sources are not kept in the repository. When the
+The pristine sources are included in the repository. If the
 `okular-21.12.3/` directory is missing, `build.sh` downloads it from the
-Ubuntu archive. Build artifacts (`build/`) and the downloaded sources are
-not tracked by git.
+Ubuntu archive instead. Build artifacts (`build/`) and the build products
+created inside the source tree are not tracked by git.
 
 ## Releases
 
@@ -57,8 +58,9 @@ sudo apt-get build-dep okular
 sudo apt-get install dpkg-dev debhelper fakeroot
 ```
 
-The `deb-src` entries of the Ubuntu archive must be enabled, because the
-pristine sources are fetched with `apt-get source okular`.
+The `deb-src` entries of the Ubuntu archive must be enabled if the
+`okular-21.12.3/` directory is missing, because `build.sh` then fetches the
+pristine sources with `apt-get source okular`.
 
 ## Build the .deb packages
 
@@ -66,9 +68,9 @@ pristine sources are fetched with `apt-get source okular`.
 ./build.sh
 ```
 
-This downloads the pristine Okular 21.12.3 sources (if they are missing),
-applies all patches and runs `dpkg-buildpackage`. The resulting packages are
-put into `build/`:
+This uses the included pristine Okular 21.12.3 sources (downloading them
+if the source directory is missing), applies all patches and runs
+`dpkg-buildpackage`. The resulting packages are put into `build/`:
 
 * `okular_21.12.3-0ubuntu1_amd64.deb`
 * `libokular5core9_21.12.3-0ubuntu1_amd64.deb`
@@ -80,7 +82,7 @@ they can replace the installed ones. Install them with:
 ./reinstall.sh
 ```
 
-`./build.sh --clean` removes the downloaded sources and the build tree while
+`./build.sh --clean` removes the source tree and the build products while
 keeping the packages.
 
 ## Build the AppImage
