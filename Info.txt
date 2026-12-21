@@ -2,7 +2,7 @@ Okular 21.12.3 with fixes - list of the applied patches
 =====================================================
 
 Each patch is a unified diff (git style, `--- a/` / `+++ b/`), numbered
-0001 … 0010. build.sh applies every `patches/*.patch` file in lexical
+0001 … 0011. build.sh applies every `patches/*.patch` file in lexical
 order, so each patch builds on top of the previous ones. A patch can be
 reverted independently with `patch -p1 -R < patches/<name>.patch`.
 
@@ -231,6 +231,33 @@ The print dialog is rearranged into two columns:
 The new dialog code lives in part/printdialog.h and part/printdialog.cpp;
 Part::slotPrint() creates this PrintDialog instead of a plain
 QPrintDialog.
+
+---------------------------------------------------------------------------
+Patch 0011 - all-annotation-appearances
+---------------------------------------------------------------------------
+Files: generators/poppler/annots.h, generators/poppler/annots.cpp,
+       generators/poppler/generator_pdf.h,
+       generators/poppler/generator_pdf.cpp
+
+Okular creates PDF annotations by updating Poppler annotation objects, but the
+proxy does not generate appearance streams (/AP). Readers that synthesize
+appearances from annotation metadata can display them, while readers such as
+Master PDF Editor may rely on the stored appearance and show nothing.
+
+Before saving, the proxy now generates a Form XObject appearance for each
+added or modified supported annotation: text notes (including typewriter text),
+lines and arrows, geometric shapes, highlights, underline, squiggle, strikeout,
+freehand ink, and caret marks. It maps each annotation's geometry into the
+appearance rectangle, including page rotation and fixed-rotation behavior, and
+uses the annotation's colors, opacity, line style, fill, and text properties.
+The appearance is attached as /AP /N through Poppler's
+setAnnotationAppearance(). The template documents used to construct these
+streams remain alive until the target document is closed.
+
+Stamp annotations retain Poppler's own stamp handling, including custom stamp
+images where supported; popup notes are associated with their parent
+annotations and do not need a separate page appearance. Unsupported
+annotation subtypes are left to Poppler.
 
 ---------------------------------------------------------------------------
 Patch history / build output

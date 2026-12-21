@@ -22,6 +22,7 @@ change lives in `patches/` as an independent, revertible unified diff.
 | 0008 | long-right-click-zoom-pan | New "Long right click" option: disabled (default), zoom or pan. A short right click still opens the context menu. |
 | 0009 | ui-defaults | Default user interface (toolbars, hidden sidebar, single-column view, text selection tool, title bar, search scope) matching the author's local settings. |
 | 0010 | print-dialog | Print dialog with a page preview, printer margins shown on top as a prominent red dashed rectangle in all scale modes (on by default, toggleable) and page navigation buttons on the left, all options without tabs on the right, and "Fit to full page" as the default Scale mode. |
+| 0011 | all-annotation-appearances | Generates PDF appearance streams (/AP) for saved annotations (text notes, lines, shapes, highlights, underline, squiggle, strikeout, ink and caret) so viewers that rely on stored appearances display them. |
 
 `Info.txt` documents every patch in detail.
 
@@ -34,7 +35,6 @@ build.sh        applies the patches and builds the .deb packages
 appimage.sh     packs the patched build into a self-contained AppImage
 reinstall.sh    installs the two .deb packages from build/
 Info.txt        description of every patch
-keep.txt        files that are kept in the working folder
 ```
 
 The pristine sources are included in the repository. If the

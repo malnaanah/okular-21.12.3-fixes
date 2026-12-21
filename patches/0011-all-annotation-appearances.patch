@@ -1,0 +1,1376 @@
+--- a/generators/poppler/annots.cpp
++++ b/generators/poppler/annots.cpp
+@@ -11,10 +11,23 @@
+ #include "annots.h"
+ 
+ // qt/kde includes
++#include <QByteArray>
++#include <QColor>
+ #include <QFileInfo>
++#include <QList>
+ #include <QLoggingCategory>
++#include <QPointF>
++#include <QPainterPath>
++#include <QGlyphRun>
++#include <QRawFont>
++#include <QTextLayout>
++#include <QTextOption>
++#include <QTransform>
+ #include <QVariant>
+ 
++#include <cmath>
++#include <memory>
++
+ #include <core/annotations.h>
+ #include <core/area.h>
+ 
+@@ -53,6 +66,1101 @@
+          Okular::Annotation::ToggleHidingOnMouse);
+ }
+ 
++static bool annotationNeedsAppearance(const Okular::Annotation *annotation)
++{
++    switch (annotation->subType()) {
++    case Okular::Annotation::AText:
++    case Okular::Annotation::ALine:
++    case Okular::Annotation::AGeom:
++    case Okular::Annotation::AHighlight:
++    case Okular::Annotation::AInk:
++    case Okular::Annotation::ACaret:
++        return true;
++    default:
++        return false;
++    }
++}
++
++static QByteArray pdfAppearanceNumber(double value)
++{
++    return QByteArray::number(value, 'f', 4);
++}
++
++static QByteArray pdfColorValues(const QColor &color)
++{
++    return pdfAppearanceNumber(color.redF()) + " " + pdfAppearanceNumber(color.greenF()) + " " + pdfAppearanceNumber(color.blueF());
++}
++
++static int pdfPageRotation(const Poppler::Page &page)
++{
++    switch (page.orientation()) {
++    case Poppler::Page::Landscape:
++        return 90;
++    case Poppler::Page::UpsideDown:
++        return 180;
++    case Poppler::Page::Seascape:
++        return 270;
++    case Poppler::Page::Portrait:
++    default:
++        return 0;
++    }
++}
++
++// Maps a point given relative to the top-left corner of the annotation
++// boundary in displayed (screen oriented) page coordinates, with x pointing
++// right and y pointing down and both in PDF points, to the local coordinate
++// system of the appearance form (origin at the annotation rectangle's
++// lower-left corner, y pointing up in unrotated PDF user space).
++struct AppearanceMapper {
++    int rotation = 0;
++    bool fixedRotation = false;
++    double displayWidth = 0;
++    double displayHeight = 0;
++    double left = 0;
++    double top = 0;
++    double right = 0;
++    double bottom = 0;
++    double width = 0;
++    double height = 0;
++
++    QPointF toLocal(const QPointF &point) const
++    {
++        const double x = point.x();
++        const double y = point.y();
++        if (fixedRotation) {
++            // FixedRotation (NoRotate) annotations are stored in display
++            // orientation and counter-rotated by the viewer.
++            return QPointF(x, height - y);
++        }
++        switch (rotation) {
++        case 90:
++            return QPointF(y, x);
++        case 180:
++            return QPointF(width - x, y);
++        case 270:
++            return QPointF(width - y, height - x);
++        case 0:
++        default:
++            return QPointF(x, height - y);
++        }
++    }
++
++    QPointF normalizedToLocal(const Okular::NormalizedPoint &point) const
++    {
++        return toLocal(QPointF((point.x - left) * displayWidth, (point.y - top) * displayHeight));
++    }
++
++    QPointF normalizedToDisplay(const Okular::NormalizedPoint &point) const
++    {
++        return QPointF((point.x - left) * displayWidth, (point.y - top) * displayHeight);
++    }
++
++    double displayedWidth() const
++    {
++        return (right - left) * displayWidth;
++    }
++
++    double displayedHeight() const
++    {
++        return (bottom - top) * displayHeight;
++    }
++};
++
++static bool createAppearanceMapper(const Okular::Page * /*page*/,
++                                   const Poppler::Page &popplerPage,
++                                   const Okular::NormalizedRect &boundary,
++                                   bool fixedRotation,
++                                   AppearanceMapper &mapper)
++{
++    if (boundary.right <= boundary.left || boundary.bottom <= boundary.top)
++        return false;
++
++    const QSizeF pageSize = popplerPage.pageSizeF();
++    if (pageSize.width() <= 0 || pageSize.height() <= 0)
++        return false;
++
++    mapper.rotation = pdfPageRotation(popplerPage);
++    mapper.fixedRotation = fixedRotation;
++    mapper.displayWidth = pageSize.width();
++    mapper.displayHeight = pageSize.height();
++    mapper.left = boundary.left;
++    mapper.top = boundary.top;
++    mapper.right = boundary.right;
++    mapper.bottom = boundary.bottom;
++
++    const double displayedWidth = (boundary.right - boundary.left) * mapper.displayWidth;
++    const double displayedHeight = (boundary.bottom - boundary.top) * mapper.displayHeight;
++    if (displayedWidth <= 0 || displayedHeight <= 0)
++        return false;
++
++    if (fixedRotation) {
++        mapper.width = displayedWidth;
++        mapper.height = displayedHeight;
++    } else if (mapper.rotation == 90 || mapper.rotation == 270) {
++        mapper.width = displayedHeight;
++        mapper.height = displayedWidth;
++    } else {
++        mapper.width = displayedWidth;
++        mapper.height = displayedHeight;
++    }
++    return mapper.width > 0 && mapper.height > 0;
++}
++
++struct AppearanceBuilder {
++    QByteArray content;
++    QByteArray extGStates;
++    int nextState = 0;
++
++    struct StateEntry {
++        double alpha;
++        bool multiply;
++        QByteArray name;
++    };
++    QList<StateEntry> states;
++
++    QByteArray applyState(double alpha, bool multiply = false)
++    {
++        alpha = qBound(0.0, alpha, 1.0);
++        if (alpha >= 0.99999 && !multiply)
++            return QByteArray();
++        for (const StateEntry &entry : states) {
++            if (entry.multiply == multiply && qAbs(entry.alpha - alpha) < 0.00001)
++                return entry.name + " gs\n";
++        }
++        const QByteArray name = "/GS" + QByteArray::number(nextState++);
++        extGStates += name + " << /Type /ExtGState /ca " + pdfAppearanceNumber(alpha) + " /CA " + pdfAppearanceNumber(alpha);
++        extGStates += multiply ? " /BM /Multiply >>\n" : " /BM /Normal >>\n";
++        states.append({alpha, multiply, name});
++        return name + " gs\n";
++    }
++
++    QByteArray resources() const
++    {
++        if (extGStates.isEmpty())
++            return QByteArrayLiteral("<< >>");
++        return QByteArrayLiteral("<< /ExtGState <<\n") + extGStates + ">> >>";
++    }
++};
++
++static void appendMappedMoveTo(QByteArray &out, const QPointF &canonical, const AppearanceMapper &mapper)
++{
++    const QPointF p = mapper.toLocal(canonical);
++    out += pdfAppearanceNumber(p.x()) + " " + pdfAppearanceNumber(p.y()) + " m\n";
++}
++
++static void appendMappedLineTo(QByteArray &out, const QPointF &canonical, const AppearanceMapper &mapper)
++{
++    const QPointF p = mapper.toLocal(canonical);
++    out += pdfAppearanceNumber(p.x()) + " " + pdfAppearanceNumber(p.y()) + " l\n";
++}
++
++static void appendMappedCurveTo(QByteArray &out,
++                                const QPointF &c1,
++                                const QPointF &c2,
++                                const QPointF &to,
++                                const AppearanceMapper &mapper)
++{
++    const QPointF p1 = mapper.toLocal(c1);
++    const QPointF p2 = mapper.toLocal(c2);
++    const QPointF p3 = mapper.toLocal(to);
++    out += pdfAppearanceNumber(p1.x()) + " " + pdfAppearanceNumber(p1.y()) + " " + pdfAppearanceNumber(p2.x()) + " " + pdfAppearanceNumber(p2.y()) + " " + pdfAppearanceNumber(p3.x()) + " "
++        + pdfAppearanceNumber(p3.y()) + " c\n";
++}
++
++static void appendDisplayPath(QByteArray &out, const QPainterPath &path, const AppearanceMapper &mapper, bool close = false)
++{
++    for (int i = 0; i < path.elementCount(); ++i) {
++        const QPainterPath::Element &element = path.elementAt(i);
++        if (element.type == QPainterPath::MoveToElement) {
++            appendMappedMoveTo(out, QPointF(element.x, element.y), mapper);
++        } else if (element.type == QPainterPath::LineToElement) {
++            appendMappedLineTo(out, QPointF(element.x, element.y), mapper);
++        } else if (element.type == QPainterPath::CurveToElement && i + 2 < path.elementCount()) {
++            const QPainterPath::Element &data1 = path.elementAt(i + 1);
++            const QPainterPath::Element &data2 = path.elementAt(i + 2);
++            appendMappedCurveTo(out,
++                                QPointF(element.x, element.y),
++                                QPointF(data1.x, data1.y),
++                                QPointF(data2.x, data2.y),
++                                mapper);
++            i += 2;
++        }
++    }
++    if (close)
++        out += "h\n";
++}
++
++static void appendDisplayPolygon(QByteArray &out, const QList<QPointF> &points, const AppearanceMapper &mapper, bool close)
++{
++    if (points.isEmpty())
++        return;
++    appendMappedMoveTo(out, points.first(), mapper);
++    for (int i = 1; i < points.size(); ++i)
++        appendMappedLineTo(out, points.at(i), mapper);
++    if (close)
++        out += "h\n";
++}
++
++static void appendPenSettings(AppearanceBuilder &b, double width, bool dashed, int cap = 0, int join = 0)
++{
++    b.content += pdfAppearanceNumber(qMax(0.0, width)) + " w\n";
++    if (dashed) {
++        const double unit = qMax(1.0, width);
++        b.content += "[" + pdfAppearanceNumber(4.0 * unit) + " " + pdfAppearanceNumber(2.0 * unit) + "] 0 d\n";
++    } else {
++        b.content += "[] 0 d\n";
++    }
++    b.content += QByteArray::number(cap) + " J " + QByteArray::number(join) + " j\n";
++}
++
++static QColor annotationStrokeColor(const Okular::Annotation *annotation)
++{
++    QColor color = annotation->style().color();
++    if (!color.isValid())
++        color = Qt::black;
++    return color;
++}
++
++static double annotationAlpha(const Okular::Annotation *annotation, const QColor &color)
++{
++    return qBound(0.0, annotation->style().opacity() * color.alphaF(), 1.0);
++}
++
++static double computeAnnotationPadding(const Okular::Annotation *annotation, const Poppler::Page &page)
++{
++    const QSizeF pageSize = page.pageSizeF();
++    if (pageSize.width() <= 0 || pageSize.height() <= 0)
++        return 0;
++
++    double pad = 0;
++    switch (annotation->subType()) {
++    case Okular::Annotation::ALine: {
++        const Okular::LineAnnotation *line = static_cast<const Okular::LineAnnotation *>(annotation);
++        const double width = qMax(1.0, line->style().width());
++        double strokePad = width * 0.5 + 0.5;
++        pad = strokePad;
++        const QLinkedList<Okular::NormalizedPoint> points = line->linePoints();
++        if (points.size() >= 2) {
++            const Okular::NormalizedPoint p1 = points.first();
++            const Okular::NormalizedPoint p2 = points.last();
++            const double len = std::hypot((p2.x - p1.x) * pageSize.width(), (p2.y - p1.y) * pageSize.height());
++            const double endingSize = qMin(6.0 * line->style().width(), len / 2.0);
++            auto endingPad = [&](Okular::LineAnnotation::TermStyle style) {
++                double p = 0;
++                switch (style) {
++                case Okular::LineAnnotation::None:
++                    break;
++                case Okular::LineAnnotation::ROpenArrow:
++                case Okular::LineAnnotation::RClosedArrow:
++                    p = endingSize + strokePad;
++                    break;
++                case Okular::LineAnnotation::Slash:
++                    p = endingSize * 0.25 + strokePad;
++                    break;
++                case Okular::LineAnnotation::Square:
++                case Okular::LineAnnotation::Circle:
++                case Okular::LineAnnotation::Diamond:
++                case Okular::LineAnnotation::OpenArrow:
++                case Okular::LineAnnotation::ClosedArrow:
++                case Okular::LineAnnotation::Butt:
++                    p = endingSize * 0.5 + strokePad;
++                    break;
++                }
++                return p;
++            };
++            pad = qMax(pad, endingPad(line->lineStartStyle()));
++            pad = qMax(pad, endingPad(line->lineEndStyle()));
++        }
++        if (points.size() == 2) {
++            const double leader = qMax(qAbs(line->lineLeadingForwardPoint()), qAbs(line->lineLeadingBackwardPoint()));
++            if (leader > 0)
++                pad = qMax(pad, leader + strokePad);
++        }
++        break;
++    }
++    case Okular::Annotation::AInk: {
++        const double width = qMax(1.0, annotation->style().width());
++        pad = width * 0.5 + 0.5;
++        break;
++    }
++    default:
++        pad = 0;
++        break;
++    }
++    return pad;
++}
++
++static void drawLineEnding(AppearanceBuilder &b,
++                           const AppearanceMapper &mapper,
++                           Okular::LineAnnotation::TermStyle style,
++                           const QPointF &endpoint,
++                           const QPointF &inward,
++                           const QPointF &perp,
++                           double size,
++                           const QColor &lineColor,
++                           double alpha,
++                           double lineWidth,
++                           bool dashed,
++                           const QColor &fillColor,
++                           bool allowFill)
++{
++    if (style == Okular::LineAnnotation::None || size <= 0)
++        return;
++
++    auto framePoint = [&](double q, double s) { return endpoint + inward * q + perp * s; };
++
++    QPainterPath path;
++    bool paintFill = false;
++    bool paintStroke = true;
++    bool close = true;
++
++    switch (style) {
++    case Okular::LineAnnotation::Square: {
++        const double h = size * 0.5;
++        path.moveTo(framePoint(0, h));
++        path.lineTo(framePoint(size, h));
++        path.lineTo(framePoint(size, -h));
++        path.lineTo(framePoint(0, -h));
++        path.closeSubpath();
++        paintFill = allowFill && fillColor.isValid();
++        break;
++    }
++    case Okular::LineAnnotation::Circle: {
++        const QPointF center = framePoint(size * 0.5, 0);
++        path.addEllipse(center, size * 0.5, size * 0.5);
++        paintFill = allowFill && fillColor.isValid();
++        break;
++    }
++    case Okular::LineAnnotation::Diamond: {
++        path.moveTo(framePoint(0, 0));
++        path.lineTo(framePoint(size * 0.5, size * 0.5));
++        path.lineTo(framePoint(size, 0));
++        path.lineTo(framePoint(size * 0.5, -size * 0.5));
++        path.closeSubpath();
++        paintFill = allowFill && fillColor.isValid();
++        break;
++    }
++    case Okular::LineAnnotation::OpenArrow:
++    case Okular::LineAnnotation::ROpenArrow: {
++        const double q = (style == Okular::LineAnnotation::ROpenArrow) ? -size : size;
++        path.moveTo(framePoint(q, size * 0.5));
++        path.lineTo(framePoint(0, 0));
++        path.lineTo(framePoint(q, -size * 0.5));
++        close = false;
++        break;
++    }
++    case Okular::LineAnnotation::ClosedArrow:
++    case Okular::LineAnnotation::RClosedArrow: {
++        const double q = (style == Okular::LineAnnotation::RClosedArrow) ? -size : size;
++        path.moveTo(framePoint(q, size * 0.5));
++        path.lineTo(framePoint(0, 0));
++        path.lineTo(framePoint(q, -size * 0.5));
++        path.closeSubpath();
++        paintFill = allowFill && fillColor.isValid();
++        break;
++    }
++    case Okular::LineAnnotation::Butt:
++    case Okular::LineAnnotation::Slash: {
++        QPointF p1, p2;
++        if (style == Okular::LineAnnotation::Butt) {
++            p1 = framePoint(0, size * 0.5);
++            p2 = framePoint(0, -size * 0.5);
++        } else {
++            p1 = framePoint(-size * 0.25, size * 0.5);
++            p2 = framePoint(size * 0.25, -size * 0.5);
++        }
++        path.moveTo(p1);
++        path.lineTo(p2);
++        close = false;
++        paintFill = false;
++        break;
++    }
++    default:
++        return;
++    }
++
++    b.content += b.applyState(alpha);
++    b.content += pdfColorValues(lineColor) + " RG\n";
++    appendPenSettings(b, lineWidth, dashed, 2, 0);
++    if (paintFill) {
++        b.content += pdfColorValues(fillColor) + " rg\n";
++        appendDisplayPath(b.content, path, mapper, close);
++        b.content += paintStroke ? "B\n" : "f\n";
++    } else {
++        appendDisplayPath(b.content, path, mapper, close);
++        if (paintStroke)
++            b.content += "S\n";
++    }
++}
++
++static bool buildLineAppearance(const Okular::LineAnnotation *line, const AppearanceMapper &mapper, AppearanceBuilder &b)
++{
++    const QLinkedList<Okular::NormalizedPoint> normalizedPoints = line->linePoints();
++    QList<QPointF> points;
++    for (const Okular::NormalizedPoint &point : normalizedPoints)
++        points.append(mapper.normalizedToDisplay(point));
++    if (points.size() < 2)
++        return false;
++
++    const QColor lineColor = annotationStrokeColor(line);
++    const double alpha = annotationAlpha(line, lineColor);
++    const double lineWidth = qMax(0.0, line->style().width());
++    const bool dashed = line->style().lineStyle() == Okular::Annotation::Dashed;
++
++    const QColor innerColor = line->lineInnerColor();
++    bool allowFill = innerColor.isValid() && innerColor.alpha() > 0 && (line->lineClosed() || points.size() == 2);
++    if (innerColor.isValid() && innerColor.alpha() <= 0)
++        allowFill = false;
++
++    b.content += "q\n";
++
++    if (points.size() == 2) {
++        const QPointF p1 = points.first();
++        const QPointF p2 = points.last();
++        const QPointF delta = p2 - p1;
++        const double len = std::hypot(delta.x(), delta.y());
++        if (len <= 0.0001) {
++            b.content += "Q\n";
++            return true;
++        }
++        const QPointF u = delta / len;
++        const QPointF v(-u.y(), u.x());
++        const double endingSize = qMin(6.0 * line->style().width(), len * 0.5);
++
++        auto shortenFor = [&](Okular::LineAnnotation::TermStyle style) {
++            switch (style) {
++            case Okular::LineAnnotation::Square:
++            case Okular::LineAnnotation::Circle:
++            case Okular::LineAnnotation::Diamond:
++            case Okular::LineAnnotation::ClosedArrow:
++                return endingSize;
++            default:
++                return 0.0;
++            }
++        };
++
++        const double startShorten = shortenFor(line->lineStartStyle());
++        const double endShorten = shortenFor(line->lineEndStyle());
++        const QPointF mainStart = p1 + u * startShorten;
++        const QPointF mainEnd = p2 - u * endShorten;
++        if (len - startShorten - endShorten > 0.0001) {
++            b.content += b.applyState(alpha);
++            b.content += pdfColorValues(lineColor) + " RG\n";
++            appendPenSettings(b, lineWidth, dashed, 2, 0);
++            QPainterPath mainPath;
++            mainPath.moveTo(mainStart);
++            mainPath.lineTo(mainEnd);
++            appendDisplayPath(b.content, mainPath, mapper, false);
++            b.content += "S\n";
++        }
++
++        // Leader lines.
++        const double leadFwd = line->lineLeadingForwardPoint();
++        const double leadBack = line->lineLeadingBackwardPoint();
++        if (qAbs(leadFwd) > 0.0001 || qAbs(leadBack) > 0.0001) {
++            const QPointF offsetFwd = v * leadFwd;
++            const double sign = leadFwd > 0 ? -1.0 : 1.0;
++            const QPointF offsetBack = (qAbs(leadBack) > 0.0001) ? v * (sign * leadBack) : QPointF(0, 0);
++            b.content += b.applyState(alpha);
++            b.content += pdfColorValues(lineColor) + " RG\n";
++            appendPenSettings(b, lineWidth, dashed, 2, 0);
++            for (const QPointF &endpoint : {p1, p2}) {
++                QPainterPath leader;
++                leader.moveTo(endpoint + offsetFwd);
++                leader.lineTo(endpoint + offsetBack);
++                appendDisplayPath(b.content, leader, mapper, false);
++                b.content += "S\n";
++            }
++        }
++
++        drawLineEnding(b, mapper, line->lineStartStyle(), p1, u, v, endingSize, lineColor, alpha, lineWidth, dashed, innerColor, allowFill);
++        drawLineEnding(b, mapper, line->lineEndStyle(), p2, -u, v, endingSize, lineColor, alpha, lineWidth, dashed, innerColor, allowFill);
++    } else {
++        QPainterPath mainPath;
++        mainPath.moveTo(points.first());
++        for (int i = 1; i < points.size(); ++i)
++            mainPath.lineTo(points.at(i));
++        if (line->lineClosed())
++            mainPath.closeSubpath();
++
++        b.content += b.applyState(alpha);
++        b.content += pdfColorValues(lineColor) + " RG\n";
++        appendPenSettings(b, lineWidth, dashed, 2, 0);
++        if (allowFill && line->lineClosed()) {
++            b.content += pdfColorValues(innerColor) + " rg\n";
++            appendDisplayPath(b.content, mainPath, mapper, false);
++            b.content += "B\n";
++        } else {
++            appendDisplayPath(b.content, mainPath, mapper, false);
++            b.content += "S\n";
++        }
++
++        if (!line->lineClosed() && (line->lineStartStyle() != Okular::LineAnnotation::None || line->lineEndStyle() != Okular::LineAnnotation::None)) {
++            const QPointF firstDelta = points.at(1) - points.at(0);
++            const double firstLen = std::hypot(firstDelta.x(), firstDelta.y());
++            if (firstLen > 0.0001) {
++                const QPointF u = firstDelta / firstLen;
++                const QPointF v(-u.y(), u.x());
++                const double size = qMin(6.0 * line->style().width(), firstLen * 0.5);
++                drawLineEnding(b, mapper, line->lineStartStyle(), points.first(), u, v, size, lineColor, alpha, lineWidth, dashed, innerColor, allowFill);
++            }
++            const QPointF lastDelta = points.last() - points.at(points.size() - 2);
++            const double lastLen = std::hypot(lastDelta.x(), lastDelta.y());
++            if (lastLen > 0.0001) {
++                const QPointF u = lastDelta / lastLen;
++                const QPointF v(-u.y(), u.x());
++                const double size = qMin(6.0 * line->style().width(), lastLen * 0.5);
++                drawLineEnding(b, mapper, line->lineEndStyle(), points.last(), -u, v, size, lineColor, alpha, lineWidth, dashed, innerColor, allowFill);
++            }
++        }
++    }
++
++    b.content += "Q\n";
++    return true;
++}
++
++static bool buildGeomAppearance(const Okular::GeomAnnotation *geom, const AppearanceMapper &mapper, AppearanceBuilder &b)
++{
++    const QColor strokeColor = annotationStrokeColor(geom);
++    const QColor innerColor = geom->geometricalInnerColor();
++    const double width = qMax(0.0, geom->style().width());
++    const double alpha = annotationAlpha(geom, strokeColor);
++    const bool fill = innerColor.isValid() && innerColor.alpha() > 0;
++    const bool stroke = width > 0;
++    if (!fill && !stroke)
++        return false;
++
++    const QRectF rect(0, 0, mapper.displayedWidth(), mapper.displayedHeight());
++    QRectF shapeRect = rect;
++    if (stroke)
++        shapeRect.adjust(width * 0.5, width * 0.5, -width * 0.5, -width * 0.5);
++    if (shapeRect.width() <= 0 || shapeRect.height() <= 0)
++        return false;
++
++    QPainterPath path;
++    if (geom->geometricalType() == Okular::GeomAnnotation::InscribedSquare)
++        path.addRect(shapeRect);
++    else
++        path.addEllipse(shapeRect);
++
++    b.content += "q\n";
++    b.content += b.applyState(alpha);
++    b.content += pdfColorValues(strokeColor) + " RG\n";
++    if (fill)
++        b.content += pdfColorValues(innerColor) + " rg\n";
++    appendPenSettings(b, width, geom->style().lineStyle() == Okular::Annotation::Dashed, 2, 0);
++    appendDisplayPath(b.content, path, mapper, true);
++    if (fill && stroke)
++        b.content += "B\n";
++    else if (fill)
++        b.content += "f\n";
++    else
++        b.content += "S\n";
++    b.content += "Q\n";
++    return true;
++}
++
++static bool buildInkAppearance(const Okular::InkAnnotation *ink, const AppearanceMapper &mapper, AppearanceBuilder &b)
++{
++    const QList<QLinkedList<Okular::NormalizedPoint>> paths = ink->inkPaths();
++    if (paths.isEmpty())
++        return false;
++
++    const QColor color = annotationStrokeColor(ink);
++    const double alpha = annotationAlpha(ink, color);
++    const double width = qMax(0.0, ink->style().width());
++    const bool dashed = ink->style().lineStyle() == Okular::Annotation::Dashed;
++
++    b.content += "q\n";
++    b.content += b.applyState(alpha);
++    b.content += pdfColorValues(color) + " RG\n";
++    appendPenSettings(b, width, dashed, 2, 0);
++
++    bool drewSomething = false;
++    for (const QLinkedList<Okular::NormalizedPoint> &normalizedPath : paths) {
++        if (normalizedPath.size() < 2)
++            continue;
++        QPainterPath path;
++        bool first = true;
++        for (const Okular::NormalizedPoint &point : normalizedPath) {
++            const QPointF p = mapper.normalizedToDisplay(point);
++            if (first) {
++                path.moveTo(p);
++                first = false;
++            } else {
++                path.lineTo(p);
++            }
++        }
++        appendDisplayPath(b.content, path, mapper, false);
++        b.content += "S\n";
++        drewSomething = true;
++    }
++    b.content += "Q\n";
++    return drewSomething;
++}
++
++static bool buildCaretAppearance(const Okular::CaretAnnotation *caret, const AppearanceMapper &mapper, AppearanceBuilder &b)
++{
++    const QColor color = annotationStrokeColor(caret);
++    const double alpha = annotationAlpha(caret, color);
++    const double width = qMax(1.0, caret->style().width());
++    const double w = mapper.displayedWidth();
++    const double h = mapper.displayedHeight();
++    if (w <= 0 || h <= 0)
++        return false;
++
++    const double inset = qMin(w, h) * 0.15;
++    QPainterPath path;
++    if (caret->caretSymbol() == Okular::CaretAnnotation::P) {
++        // Paragraph-like caret symbol.
++        const double x0 = w * 0.25;
++        const double x1 = w * 0.75;
++        path.moveTo(x0, h - inset);
++        path.lineTo(x0, inset);
++        path.lineTo(x1, inset);
++        path.lineTo(x1, h * 0.55);
++        path.lineTo(x0, h * 0.55);
++        path.moveTo(w * 0.5, inset);
++        path.lineTo(w * 0.5, h - inset);
++    } else {
++        path.moveTo(w * 0.15, h - inset);
++        path.lineTo(w * 0.5, inset);
++        path.lineTo(w * 0.85, h - inset);
++    }
++
++    b.content += "q\n";
++    b.content += b.applyState(alpha);
++    b.content += pdfColorValues(color) + " RG\n";
++    appendPenSettings(b, width, caret->style().lineStyle() == Okular::Annotation::Dashed, 1, 0);
++    appendDisplayPath(b.content, path, mapper, false);
++    b.content += "S\nQ\n";
++    return true;
++}
++
++static void addDisplayTextLine(QPainterPath &linePath, const QTextLine &line, double scale, double offsetX, double offsetY)
++{
++    const QList<QGlyphRun> runs = line.glyphRuns();
++    for (const QGlyphRun &run : runs) {
++        const QVector<quint32> glyphIndexes = run.glyphIndexes();
++        if (glyphIndexes.isEmpty())
++            continue;
++        const QRawFont rawFont = run.rawFont();
++        QVector<QPointF> positions = run.positions();
++        if (positions.size() != glyphIndexes.size()) {
++            positions.clear();
++            QPointF cursor(0, 0);
++            for (quint32 glyphIndex : glyphIndexes) {
++                positions.append(cursor);
++                const QVector<QPointF> advances = rawFont.advancesForGlyphIndexes(QVector<quint32>() << glyphIndex);
++                if (!advances.isEmpty())
++                    cursor += advances.first();
++            }
++        }
++        for (int i = 0; i < glyphIndexes.size(); ++i) {
++            const QPainterPath glyphPath = rawFont.pathForGlyph(glyphIndexes.at(i));
++            if (glyphPath.isEmpty())
++                continue;
++            const QPointF pos = positions.at(i);
++            const QTransform transform(scale, 0, 0, scale, offsetX + pos.x() * scale, offsetY + pos.y() * scale);
++            linePath.addPath(transform.map(glyphPath));
++        }
++    }
++}
++
++static bool buildTextAppearance(const Okular::TextAnnotation *text, const AppearanceMapper &mapper, AppearanceBuilder &b)
++{
++    b.content += "q\n";
++
++    const QColor styleColor = text->style().color();
++    const double styleOpacity = qBound(0.0, text->style().opacity(), 1.0);
++
++    if (text->textType() == Okular::TextAnnotation::Linked) {
++        QColor iconColor = styleColor.isValid() ? styleColor : QColor(255, 255, 0);
++        double alpha = qBound(0.0, styleOpacity * iconColor.alphaF(), 1.0);
++        if (alpha <= 0.0001) {
++            alpha = styleOpacity;
++            if (alpha <= 0.0001)
++                alpha = 1.0;
++        }
++        const double w = mapper.displayedWidth();
++        const double h = mapper.displayedHeight();
++        const double inset = qMax(0.5, qMin(w, h) * 0.04);
++        const double fold = qMin(qMin(w, h) * 0.28, 14.0);
++        const double x0 = inset;
++        const double y0 = inset;
++        const double x1 = w - inset;
++        const double y1 = h - inset;
++        const double lineWidth = qMax(0.75, qMin(w, h) * 0.06);
++        const QColor borderColor(40, 30, 0);
++        const QColor lineColor(70, 55, 0);
++
++        QPainterPath body;
++        body.moveTo(x0, y0);
++        body.lineTo(x1 - fold, y0);
++        body.lineTo(x1, y0 + fold);
++        body.lineTo(x1, y1);
++        body.lineTo(x0, y1);
++        body.closeSubpath();
++
++        QPainterPath folded;
++        folded.moveTo(x1 - fold, y0);
++        folded.lineTo(x1 - fold, y0 + fold);
++        folded.lineTo(x1, y0 + fold);
++        folded.closeSubpath();
++
++        b.content += b.applyState(alpha);
++        b.content += pdfColorValues(iconColor) + " rg\n";
++        b.content += pdfColorValues(borderColor) + " RG\n";
++        appendPenSettings(b, lineWidth, false, 2, 0);
++        appendDisplayPath(b.content, body, mapper, true);
++        b.content += "B\n";
++
++        QColor foldColor = iconColor.darker(125);
++        b.content += pdfColorValues(foldColor) + " rg\n";
++        appendDisplayPath(b.content, folded, mapper, true);
++        b.content += "B\n";
++
++        QPainterPath lines;
++        const double lx0 = x0 + qMax(2.0, w * 0.16);
++        const double lx1 = x1 - qMax(2.0, w * 0.16);
++        const int lineCount = (h > 26 ? 4 : 3);
++        for (int i = 0; i < lineCount; ++i) {
++            const double y = y0 + fold + qMax(2.0, h * 0.13) + i * qMax(1.5, h * 0.13);
++            if (y >= y1 - inset)
++                break;
++            lines.moveTo(lx0, y);
++            lines.lineTo(i == lineCount - 1 ? lx0 + (lx1 - lx0) * 0.65 : lx1, y);
++        }
++        b.content += pdfColorValues(lineColor) + " RG\n";
++        appendPenSettings(b, qMax(0.6, lineWidth * 0.8), false, 1, 0);
++        appendDisplayPath(b.content, lines, mapper, false);
++        b.content += "S\n";
++        b.content += "Q\n";
++        return true;
++    }
++
++    // In-place text (FreeText / Typewriter / Inline Note).
++    const double width = mapper.width;
++    const double height = mapper.height;
++    const double displayedWidth = mapper.displayedWidth();
++    const double displayedHeight = mapper.displayedHeight();
++    const double borderWidth = qMax(0.0, text->style().width());
++
++    if (styleColor.isValid()) {
++        const double fillAlpha = qBound(0.0, styleOpacity * styleColor.alphaF(), 1.0);
++        if (fillAlpha > 0.0001) {
++            b.content += b.applyState(fillAlpha);
++            b.content += pdfColorValues(styleColor) + " rg\n";
++            b.content += "0 0 " + pdfAppearanceNumber(width) + " " + pdfAppearanceNumber(height) + " re f\n";
++        }
++    }
++
++    if (borderWidth > 0) {
++        b.content += b.applyState(styleOpacity);
++        b.content += "0 0 0 RG\n";
++        appendPenSettings(b, borderWidth, false, 2, 0);
++        const double half = borderWidth * 0.5;
++        b.content += pdfAppearanceNumber(half) + " " + pdfAppearanceNumber(half) + " " + pdfAppearanceNumber(qMax(0.0, width - borderWidth)) + " "
++            + pdfAppearanceNumber(qMax(0.0, height - borderWidth)) + " re S\n";
++    }
++
++    const QString contents = text->contents();
++    if (!contents.isEmpty()) {
++        QFont font = text->textFont();
++        double emPdfPoints = font.pointSizeF();
++        if (emPdfPoints <= 0) {
++            if (font.pixelSize() > 0)
++                emPdfPoints = font.pixelSize();
++            else
++                emPdfPoints = 10.0;
++        }
++        if (emPdfPoints <= 0)
++            emPdfPoints = 10.0;
++
++        const int layoutPixelSize = 512;
++        QFont layoutFont = font;
++        layoutFont.setPixelSize(layoutPixelSize);
++        const double scale = emPdfPoints / layoutPixelSize;
++
++        const double margin = borderWidth;
++        const double availableWidth = displayedWidth - 2 * margin;
++        const double availableHeight = displayedHeight - 2 * margin;
++        if (availableWidth > 0 && availableHeight > 0) {
++            QTextLayout layout(contents, layoutFont);
++            QTextOption option;
++            option.setWrapMode(QTextOption::WordWrap);
++            layout.setTextOption(option);
++            layout.beginLayout();
++            while (true) {
++                QTextLine line = layout.createLine();
++                if (!line.isValid())
++                    break;
++                line.setLineWidth(availableWidth / scale);
++            }
++            layout.endLayout();
++
++            QColor textColor = text->textColor();
++            if (!textColor.isValid())
++                textColor = Qt::black;
++            const double textAlpha = qBound(0.0, styleOpacity * textColor.alphaF(), 1.0);
++            const int alignment = text->inplaceAlignment();
++
++            b.content += b.applyState(textAlpha);
++            b.content += pdfColorValues(textColor) + " rg\n";
++
++            bool drewText = false;
++            double lineTop = 0;
++            for (int i = 0; i < layout.lineCount(); ++i) {
++                const QTextLine line = layout.lineAt(i);
++                if (!line.isValid())
++                    continue;
++                const double lineHeight = line.height() * scale;
++                const double lineWidth = line.naturalTextWidth() * scale;
++                double alignOffset = 0;
++                if (alignment == 1)
++                    alignOffset = qMax(0.0, (availableWidth - lineWidth) * 0.5);
++                else if (alignment == 2)
++                    alignOffset = qMax(0.0, availableWidth - lineWidth);
++                QPainterPath linePath;
++                addDisplayTextLine(linePath, line, scale, margin + alignOffset, margin + lineTop);
++                lineTop += lineHeight;
++                if (linePath.isEmpty())
++                    continue;
++                appendDisplayPath(b.content, linePath, mapper, false);
++                b.content += "f\n";
++                drewText = true;
++            }
++            Q_UNUSED(drewText);
++        }
++    }
++
++    b.content += "Q\n";
++    return true;
++}
++
++// Generates the appearance stream content for a text markup annotation. The
++// form coordinates are relative to the annotation's lower-left corner and its
++// BBox is the size of the annotation rectangle, so viewers only need to
++// translate the form onto the annotation Rect.
++static bool buildTextMarkupAppearance(const Okular::HighlightAnnotation *annotation,
++                                      const Poppler::Page &page,
++                                      const Okular::NormalizedRect &boundary,
++                                      QByteArray &content,
++                                      double &bboxWidth,
++                                      double &bboxHeight,
++                                      double &opacity,
++                                      bool &multiply)
++{
++    AppearanceMapper mapper;
++    if (!createAppearanceMapper(nullptr, page, boundary, false, mapper))
++        return false;
++
++    bboxWidth = mapper.width;
++    bboxHeight = mapper.height;
++    QColor color = annotation->style().color();
++    if (!color.isValid())
++        color = QColor(255, 255, 0);
++    opacity = qBound(0.0, annotation->style().opacity() * color.alphaF(), 1.0);
++
++    const Okular::HighlightAnnotation::HighlightType type = annotation->highlightType();
++    multiply = type == Okular::HighlightAnnotation::Highlight;
++
++    auto mapPoint = [&](const Okular::NormalizedPoint &point) -> QPointF {
++        return mapper.normalizedToLocal(point);
++    };
++
++    auto pointString = [](const QPointF &point) -> QByteArray {
++        return pdfAppearanceNumber(point.x()) + " " + pdfAppearanceNumber(point.y());
++    };
++
++    content.clear();
++    content += pdfColorValues(color);
++    content += multiply ? " rg\n" : " RG\n";
++
++    const QList<Okular::HighlightAnnotation::Quad> &quads = annotation->highlightQuads();
++    for (const Okular::HighlightAnnotation::Quad &quad : quads) {
++        // Poppler's PDF quad order is point 3, 2, 1, 0 of the Okular quad.
++        const QPointF q1 = mapPoint(quad.point(3));
++        const QPointF q2 = mapPoint(quad.point(2));
++        const QPointF q3 = mapPoint(quad.point(0));
++        const QPointF q4 = mapPoint(quad.point(1));
++
++        switch (type) {
++        case Okular::HighlightAnnotation::Underline:
++            content += "[] 0 d 1 w\n";
++            content += pointString(q3) + " m\n" + pointString(q4) + " l\nS\n";
++            break;
++        case Okular::HighlightAnnotation::StrikeOut: {
++            content += "[] 0 d 1 w\n";
++            const QPointF leftMid((q1.x() + q3.x()) / 2.0, (q1.y() + q3.y()) / 2.0);
++            const QPointF rightMid((q2.x() + q4.x()) / 2.0, (q2.y() + q4.y()) / 2.0);
++            content += pointString(leftMid) + " m\n" + pointString(rightMid) + " l\nS\n";
++            break;
++        }
++        case Okular::HighlightAnnotation::Squiggly: {
++            content += "[] 0 d 1 w\n";
++            const QPointF u = q4 - q3;
++            const QPointF v = q1 - q3;
++            const double uLength = std::hypot(u.x(), u.y());
++            if (uLength <= 0.001)
++                break;
++            const QPointF uUnit(u.x() / uLength, u.y() / uLength);
++            const double projection = v.x() * uUnit.x() + v.y() * uUnit.y();
++            QPointF vPerp(v.x() - projection * uUnit.x(), v.y() - projection * uUnit.y());
++            const double vPerpLength = std::hypot(vPerp.x(), vPerp.y());
++            if (vPerpLength > 0.001)
++                vPerp = QPointF(vPerp.x() / vPerpLength, vPerp.y() / vPerpLength);
++            else
++                vPerp = QPointF(0, 1);
++            const double amplitude = std::hypot(v.x(), v.y()) / 6.0;
++
++            const QPointF start = q3 + (q1 - q3) * (1.0 / 6.0);
++            content += pointString(start) + " m\n";
++            bool down = false;
++            double distance = 0;
++            while (distance < uLength) {
++                const double next = qMin(uLength, distance + 2.0);
++                down = !down;
++                const QPointF point = q3 + uUnit * next + vPerp * (down ? 0.0 : amplitude);
++                content += pointString(point) + " l\n";
++                distance = next;
++                if (next >= uLength)
++                    break;
++            }
++            content += "S\n";
++            break;
++        }
++        case Okular::HighlightAnnotation::Highlight:
++        default:
++            content += pointString(q3) + " m\n" + pointString(q1) + " l\n" + pointString(q2) + " l\n" + pointString(q4) + " l\nh\nf\n";
++            break;
++        }
++    }
++
++    return true;
++}
++
++// Builds a tiny in-memory PDF that contains a single text markup annotation
++// whose /AP /N entry is the given form stream. Creating the appearance through
++// Poppler gives us a valid stream object that can be attached to a real
++// annotation with Poppler::Annotation::setAnnotationAppearance().
++static QByteArray buildAppearanceTemplate(const QByteArray &content, double width, double height, const QByteArray &resources)
++{
++    QByteArray form = "<< /Type /XObject /Subtype /Form /FormType 1 /BBox [0 0 ";
++    form += pdfAppearanceNumber(width) + " " + pdfAppearanceNumber(height);
++    form += "] /Resources " + resources + " /Length " + QByteArray::number(content.size()) + " >>\nstream\n";
++    form += content;
++    form += "endstream";
++
++    QByteArray annot = "<< /Type /Annot /Subtype /Highlight /Rect [0 0 ";
++    annot += pdfAppearanceNumber(width) + " " + pdfAppearanceNumber(height);
++    annot += "] /QuadPoints [0 0 " + pdfAppearanceNumber(width) + " 0 0 " + pdfAppearanceNumber(height) + " " + pdfAppearanceNumber(width) + " " + pdfAppearanceNumber(height) + "] /AP << /N 4 0 R >> >>";
++
++    QList<QByteArray> objects;
++    objects << "<< /Type /Catalog /Pages 2 0 R >>";
++    objects << "<< /Type /Pages /Kids [3 0 R] /Count 1 >>";
++    objects << "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Annots [5 0 R] >>";
++    objects << form;
++    objects << annot;
++
++    QByteArray out;
++    out += "%PDF-1.7\n%\xE2\xE3\xCF\xD3\n";
++    QList<int> offsets;
++    for (int i = 0; i < objects.size(); ++i) {
++        offsets << out.size();
++        out += QByteArray::number(i + 1) + " 0 obj\n" + objects.at(i) + "\nendobj\n";
++    }
++
++    const int xrefOffset = out.size();
++    out += "xref\n0 " + QByteArray::number(objects.size() + 1) + "\n";
++    out += "0000000000 65535 f \n";
++    for (int offset : offsets) {
++        out += QByteArray::number(offset).rightJustified(10, '0') + " 00000 n \n";
++    }
++    out += "trailer\n<< /Size " + QByteArray::number(objects.size() + 1) + " /Root 1 0 R >>\nstartxref\n" + QByteArray::number(xrefOffset) + "\n%%EOF\n";
++    return out;
++}
++
++struct BuiltAppearance {
++    QByteArray content;
++    QByteArray resources;
++    double width = 0;
++    double height = 0;
++};
++
++static bool buildAnnotationAppearance(const Okular::Annotation *annotation,
++                                      Poppler::Annotation *popplerAnnotation,
++                                      const Poppler::Page &popplerPage,
++                                      BuiltAppearance &built)
++{
++    const Okular::NormalizedRect originalBoundary = annotation->boundingRectangle();
++    const double padding = computeAnnotationPadding(annotation, popplerPage);
++
++    Okular::NormalizedRect boundary = originalBoundary;
++    if (padding > 0) {
++        const QSizeF pageSize = popplerPage.pageSizeF();
++        if (pageSize.width() <= 0 || pageSize.height() <= 0)
++            return false;
++        const double padX = padding / pageSize.width();
++        const double padY = padding / pageSize.height();
++        boundary = Okular::NormalizedRect(boundary.left - padX, boundary.top - padY, boundary.right + padX, boundary.bottom + padY);
++        popplerAnnotation->setBoundary(normRectToRectF(boundary));
++    }
++
++    const bool fixedRotation = annotation->flags() & Okular::Annotation::FixedRotation;
++
++    if (annotation->subType() == Okular::Annotation::AHighlight) {
++        if (fixedRotation)
++            return false;
++        const Okular::HighlightAnnotation *highlight = static_cast<const Okular::HighlightAnnotation *>(annotation);
++        double opacity = 1;
++        bool multiply = false;
++        if (!buildTextMarkupAppearance(highlight, popplerPage, boundary, built.content, built.width, built.height, opacity, multiply))
++            return false;
++        AppearanceBuilder resourcesBuilder;
++        const QByteArray stateCommand = resourcesBuilder.applyState(opacity, multiply);
++        if (!stateCommand.isEmpty())
++            built.content.prepend(stateCommand);
++        built.resources = resourcesBuilder.resources();
++        return true;
++    }
++
++    AppearanceMapper mapper;
++    if (!createAppearanceMapper(nullptr, popplerPage, boundary, fixedRotation, mapper))
++        return false;
++
++    AppearanceBuilder builder;
++    bool ok = false;
++    switch (annotation->subType()) {
++    case Okular::Annotation::AText:
++        ok = buildTextAppearance(static_cast<const Okular::TextAnnotation *>(annotation), mapper, builder);
++        break;
++    case Okular::Annotation::ALine:
++        ok = buildLineAppearance(static_cast<const Okular::LineAnnotation *>(annotation), mapper, builder);
++        break;
++    case Okular::Annotation::AGeom:
++        ok = buildGeomAppearance(static_cast<const Okular::GeomAnnotation *>(annotation), mapper, builder);
++        break;
++    case Okular::Annotation::AInk:
++        ok = buildInkAppearance(static_cast<const Okular::InkAnnotation *>(annotation), mapper, builder);
++        break;
++    case Okular::Annotation::ACaret:
++        ok = buildCaretAppearance(static_cast<const Okular::CaretAnnotation *>(annotation), mapper, builder);
++        break;
++    default:
++        ok = false;
++        break;
++    }
++    if (!ok)
++        return false;
++
++    built.content = builder.content;
++    built.resources = builder.resources();
++    built.width = mapper.width;
++    built.height = mapper.height;
++    return true;
++}
++
+ // BEGIN PopplerAnnotationProxy implementation
+ PopplerAnnotationProxy::PopplerAnnotationProxy(Poppler::Document *doc, QMutex *userMutex, QHash<Okular::Annotation *, Poppler::Annotation *> *annotsOnOpenHash)
+     : ppl_doc(doc)
+@@ -529,12 +1637,14 @@
+     okl_ann->setNativeId(QVariant::fromValue(ppl_ann));
+     okl_ann->setDisposeDataFunction(disposeAnnotation);
+ 
++    if (annotationNeedsAppearance(okl_ann))
++        annotationsNeedingAppearance.insert(okl_ann, page);
++
+     qCDebug(OkularPdfDebug) << okl_ann->uniqueName();
+ }
+ 
+ void PopplerAnnotationProxy::notifyModification(const Okular::Annotation *okl_ann, int page, bool appearanceChanged)
+ {
+-    Q_UNUSED(page);
+     Q_UNUSED(appearanceChanged);
+ 
+     Poppler::Annotation *ppl_ann = qvariant_cast<Poppler::Annotation *>(okl_ann->nativeId());
+@@ -550,6 +1660,9 @@
+         return;
+     }
+ 
++    if (annotationNeedsAppearance(okl_ann))
++        annotationsNeedingAppearance.insert(okl_ann, page);
++
+     // Set basic properties
+     // Note: flags and boundary must be set first in order to correctly handle
+     // FixedRotation annotations.
+@@ -617,11 +1730,12 @@
+ {
+     Poppler::Annotation *ppl_ann = qvariant_cast<Poppler::Annotation *>(okl_ann->nativeId());
+ 
++    QMutexLocker ml(mutex);
++    annotationsNeedingAppearance.remove(okl_ann);
++
+     if (!ppl_ann) // Ignore non-native annotations
+         return;
+ 
+-    QMutexLocker ml(mutex);
+-
+     Poppler::Page *ppl_page = ppl_doc->page(page);
+     annotationsOnOpenHash->remove(okl_ann);
+ #ifdef HAVE_POPPLER_21_10
+@@ -635,6 +1749,64 @@
+ 
+     qCDebug(OkularPdfDebug) << okl_ann->uniqueName();
+ }
++
++void PopplerAnnotationProxy::generateAnnotationAppearances(std::vector<std::unique_ptr<Poppler::Document>> &appearanceTemplateDocuments)
++{
++    if (annotationsNeedingAppearance.isEmpty())
++        return;
++
++    const QHash<const Okular::Annotation *, int> annotationsToProcess = annotationsNeedingAppearance;
++    annotationsNeedingAppearance.clear();
++
++    for (auto it = annotationsToProcess.constBegin(); it != annotationsToProcess.constEnd(); ++it) {
++        const Okular::Annotation *okl_ann = it.key();
++        if (!okl_ann || !annotationNeedsAppearance(okl_ann))
++            continue;
++
++        Poppler::Annotation *ppl_ann = qvariant_cast<Poppler::Annotation *>(okl_ann->nativeId());
++        if (!ppl_ann)
++            continue;
++
++        std::unique_ptr<Poppler::Page> ppl_page(ppl_doc->page(it.value()));
++        if (!ppl_page)
++            continue;
++
++        BuiltAppearance built;
++        if (!buildAnnotationAppearance(okl_ann, ppl_ann, *ppl_page, built))
++            continue;
++
++        const QByteArray templateData = buildAppearanceTemplate(built.content, built.width, built.height, built.resources);
++        std::unique_ptr<Poppler::Document> templateDocument(Poppler::Document::loadFromData(templateData, nullptr, nullptr));
++        if (!templateDocument)
++            continue;
++
++        std::unique_ptr<Poppler::Page> templatePage(templateDocument->page(0));
++        if (!templatePage)
++            continue;
++
++        const QList<Poppler::Annotation *> templateAnnotations = templatePage->annotations();
++        if (templateAnnotations.isEmpty()) {
++            qDeleteAll(templateAnnotations);
++            continue;
++        }
++
++        std::unique_ptr<Poppler::AnnotationAppearance> appearance(templateAnnotations.first()->annotationAppearance());
++        if (!appearance) {
++            qDeleteAll(templateAnnotations);
++            templatePage.reset();
++            continue;
++        }
++
++        ppl_ann->setAnnotationAppearance(*appearance);
++        qDeleteAll(templateAnnotations);
++        templatePage.reset();
++        appearance.reset();
++        // The appearance stream still references the source document's
++        // stream, so keep the template document alive as long as the target.
++        appearanceTemplateDocuments.push_back(std::move(templateDocument));
++    }
++}
++
+ // END PopplerAnnotationProxy implementation
+ 
+ static Okular::Annotation::LineStyle popplerToOkular(Poppler::Annotation::LineStyle s)
+--- a/generators/poppler/annots.h
++++ b/generators/poppler/annots.h
+@@ -15,7 +15,9 @@
+ 
+ #include <QMutex>
+ 
++#include <memory>
+ #include <unordered_map>
++#include <vector>
+ 
+ #include "config-okular-poppler.h"
+ #include "core/annotations.h"
+@@ -33,10 +35,20 @@
+     void notifyModification(const Okular::Annotation *okl_ann, int page, bool appearanceChanged) override;
+     void notifyRemoval(Okular::Annotation *okl_ann, int page) override;
+ 
++    // Writes appearance streams for the annotations (text notes, text
++    // markup, lines, geometries, ink and caret) that were added or modified
++    // in this session. The caller must hold the document mutex and keep the
++    // template documents used to create the streams alive as long as the
++    // target document exists.
++    void generateAnnotationAppearances(std::vector<std::unique_ptr<Poppler::Document>> &appearanceTemplateDocuments);
++
+ private:
+     Poppler::Document *ppl_doc;
+     QMutex *mutex;
+     QHash<Okular::Annotation *, Poppler::Annotation *> *annotationsOnOpenHash;
++    // Annotations that need an appearance stream when saving, mapped to the
++    // page they live on.
++    QHash<const Okular::Annotation *, int> annotationsNeedingAppearance;
+ #ifdef HAVE_POPPLER_21_10
+     std::unordered_map<Okular::StampAnnotation *, std::unique_ptr<Poppler::AnnotationAppearance>> deletedStampsAnnotationAppearance;
+ #endif
+--- a/generators/poppler/generator_pdf.cpp
++++ b/generators/poppler/generator_pdf.cpp
+@@ -110,7 +110,11 @@
+         // If the user selects a scaling mode that requires the use of the
+         // "Force rasterization" feature, enable it automatically so they don't
+         // have to 1) know this and 2) do it manually
+-        connect(m_scaleMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [=](int index) { m_forceRaster->setChecked(index != 0); });
++        connect(m_scaleMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [=](int index) {
++            m_forceRaster->setChecked(index != 0);
++            Q_EMIT printOptionsChanged();
++        });
++        m_scaleMode->setCurrentIndex(FitToPage);
+ 
+         layout->addWidget(formWidget);
+ 
+@@ -124,6 +128,19 @@
+         return scaleMode() == FitToPage;
+     }
+ 
++    Okular::PrintOptionsWidget::PrintScaleMode printScaleMode() const override
++    {
++        switch (scaleMode()) {
++        case FitToPage:
++            return Okular::PrintOptionsWidget::ScaleFitToFullPage;
++        case None:
++            return Okular::PrintOptionsWidget::ScaleOriginalSize;
++        case FitToPrintableArea:
++        default:
++            return Okular::PrintOptionsWidget::ScaleFitToPrintableArea;
++        }
++    }
++
+     bool printAnnots()
+     {
+         return m_printAnnots->isChecked();
+@@ -704,6 +721,8 @@
+     annotProxy = nullptr;
+     delete pdfdoc;
+     pdfdoc = nullptr;
++    // Must be cleared after the target document, which references their streams.
++    appearanceTemplateDocuments.clear();
+     userMutex()->unlock();
+     docSynopsisDirty = true;
+     docSyn.clear();
+@@ -1274,7 +1293,7 @@
+ {
+     bool printAnnots = true;
+     bool forceRasterize = false;
+-    PDFOptionsPage::ScaleMode scaleMode = PDFOptionsPage::FitToPrintableArea;
++    PDFOptionsPage::ScaleMode scaleMode = PDFOptionsPage::FitToPage;
+ 
+     if (pdfOptionsPage) {
+         printAnnots = pdfOptionsPage->printAnnots();
+@@ -1282,6 +1301,11 @@
+         scaleMode = pdfOptionsPage->scaleMode();
+     }
+ 
++    // "Fit to full page" scales to the whole paper instead of the printable
++    // area. Apply it here too so that printing without an options widget
++    // (e.g. from the command line or print preview) uses the same default.
++    printer.setFullPage(scaleMode == PDFOptionsPage::FitToPage);
++
+ #ifdef Q_OS_WIN
+     // Windows can only print by rasterization, because that is
+     // currently the only way Okular implements printing without using UNIX-specific
+@@ -1292,11 +1316,6 @@
+     if (forceRasterize) {
+         pdfdoc->setRenderHint(Poppler::Document::HideAnnotations, !printAnnots);
+ 
+-        if (pdfOptionsPage) {
+-            // If requested, scale to full page instead of the printable area
+-            printer.setFullPage(pdfOptionsPage->ignorePrintMargins());
+-        }
+-
+         QPainter painter;
+         painter.begin(&printer);
+ 
+@@ -1868,6 +1887,10 @@
+         }
+     }
+ 
++    if (annotProxy) {
++        annotProxy->generateAnnotationAppearances(appearanceTemplateDocuments);
++    }
++
+     bool success = pdfConv->convert();
+     if (!success) {
+         switch (pdfConv->lastError()) {
+--- a/generators/poppler/generator_pdf.h
++++ b/generators/poppler/generator_pdf.h
+@@ -27,7 +27,9 @@
+ #include <interfaces/printinterface.h>
+ #include <interfaces/saveinterface.h>
+ 
++#include <memory>
+ #include <unordered_map>
++#include <vector>
+ 
+ class PDFOptionsPage;
+ class PopplerAnnotationProxy;
+@@ -150,6 +152,8 @@
+     // the hash below only contains annotations that were present on the file at open time
+     // this is enough for what we use it for
+     QHash<Okular::Annotation *, Poppler::Annotation *> annotationsOnOpenHash;
++    // Source documents of the appearance streams attached to annotations
++    std::vector<std::unique_ptr<Poppler::Document>> appearanceTemplateDocuments;
+ 
+     QBitArray rectsGenerated;
+ 
